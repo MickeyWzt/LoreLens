@@ -72,6 +72,13 @@ export const loreLensExportSchema = z.object({
 export type LoreLensExportV2 = z.infer<typeof loreLensExportSchema>;
 
 export function parseDecipherResult(input: unknown): DecipherResult {
+  // Some providers return a blank value for an optional link when location evidence is missing.
+  if (input && typeof input === 'object' && 'mapUri' in input) {
+    const { mapUri, ...result } = input;
+    if (mapUri === null || (typeof mapUri === 'string' && mapUri.trim() === '')) {
+      return decipherResultSchema.parse(result);
+    }
+  }
   return decipherResultSchema.parse(input);
 }
 

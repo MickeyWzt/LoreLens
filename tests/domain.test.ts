@@ -30,6 +30,16 @@ describe('domain model', () => {
     expect(() => domain.parseDecipherResult({ title: 'Incomplete' })).toThrow();
   });
 
+  test('keeps a complete analysis when the provider leaves the optional map link blank', async () => {
+    const { parseDecipherResult } = await import('../domain/model');
+    const text = { title: 'Temple', essence: 'A roof', mirrorInsight: 'Look up', philosophy: 'Notice', quickAction: 'Count the eaves' };
+    for (const mapUri of ['', '  ', null]) {
+      expect(parseDecipherResult({ ...text, mapUri })).toStrictEqual(text);
+    }
+    expect(() => parseDecipherResult({ ...text, mapUri: 'not a URL' })).toThrow();
+    expect(() => parseDecipherResult({ ...text, essence: '', mapUri: '' })).toThrow();
+  });
+
   test('migrates legacy history without inventing a location label', async () => {
     const domain = await loadDomain();
     expect(domain).not.toBeNull();
