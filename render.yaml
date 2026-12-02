@@ -34,7 +34,7 @@ services:
       - key: DEEPSEEK_API_KEY
         sync: false
       - key: DEEPSEEK_TEXT_MODEL
-        value: deepseek-v4-flash
+        value: deepseek-v4-flash-0731
       - key: DEEPSEEK_BASE_URL
         value: https://dashscope.aliyuncs.com/compatible-mode/v1
       - key: AI_TIMEOUT_MS
