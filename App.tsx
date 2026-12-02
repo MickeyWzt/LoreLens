@@ -18,6 +18,7 @@ import { IconCamera, IconHistory, IconSettings, IconSparkles, IconMap, IconChevr
 import { useSettingsStore } from './store/useSettingsStore';
 import { useHistoryStore } from './store/useHistoryStore';
 import { openPreferredCamera, PhysicalCameraUnavailableError } from './services/cameraService';
+import { animateOpacity, changeScene, finishScene, motionTime, reducedMotion, revealCrop, type PhotoOrigin } from './utils/viewMotion';
 import { applyPaletteTheme } from './utils/palettes';
 
 const HistoryView = lazy(() => import('./components/HistoryView').then((module) => ({ default: module.HistoryView })));
@@ -60,6 +61,11 @@ const App: React.FC = () => {
   const [notification, setNotification] = useState<string | null>(null);
 
   // Refs
+  const cropOrigin = useRef<PhotoOrigin | undefined>(undefined);
+  const photoFrame = useRef<HTMLDivElement>(null);
+  const photoImage = useRef<HTMLImageElement>(null);
+  const navigationFocus = useRef<'home' | 'camera' | null>(null);
+  const waitingOverlay = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -186,6 +192,7 @@ const App: React.FC = () => {
 
   // Handle Capture
   const handleCapture = useCallback(async () => {
+     finishScene();
      triggerHaptic(50);
      if (!videoRef.current) return;
 
@@ -230,6 +237,7 @@ const App: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (file) {
+      finishScene();
       try {
         capturedLocationRef.current = resolvePhotoLocation({
           kind: 'upload',
@@ -246,8 +254,18 @@ const App: React.FC = () => {
     }
   };
 
+  useLayoutEffect(() => {
+    const origin = cropOrigin.current;
+    if (!origin || scan.stage !== 'analyzing' || !photoFrame.current || !photoImage.current) return;
+    waitingOverlay.current?.focus({ preventScroll: true });
+    const clear = revealCrop(photoFrame.current, photoImage.current, origin);
+    const fade = animateOpacity(waitingOverlay.current, motionTime(360, 240, origin.keyboard), !reducedMotion());
+    return () => { clear?.(); fade?.cancel(); };
+  }, [scan.stage, capturedImage]);
+
   // Called after Crop is confirmed
-  const handleCropConfirm = async (croppedBase64: string) => {
+  const handleCropConfirm = (croppedBase64: string, origin?: PhotoOrigin) => {
+      cropOrigin.current = origin;
       triggerHaptic([50, 50]);
       if (saveToGallery) {
           try {
@@ -344,6 +362,7 @@ const App: React.FC = () => {
           createdAt,
           updatedAt: Date.now(),
         };
+        if (controller.signal.aborted) return;
         addRecord(failedRecord);
         const localizedMessage = localizeApiError(details, t);
         dispatchScan({ type: 'ANALYSIS_FAILURE', error: localizedMessage });
@@ -352,31 +371,64 @@ const App: React.FC = () => {
   };
 
   const resetCamera = () => {
+    navigationFocus.current ??= 'camera';
     analysisAbortRef.current?.abort();
     activeAnalysisIdRef.current = null;
     capturedLocationRef.current = undefined;
+    cropOrigin.current = undefined;
     setIsDrawerOpen(false);
     dispatchScan({ type: 'OPEN_CAMERA' });
   };
 
-  const handleHistorySelect = (item: HistoryItem) => {
-      setViewState(ViewState.CAMERA);
+  const handleHistorySelect = (item: HistoryItem, row?: HTMLElement, keyboard = false) => {
       analysisAbortRef.current?.abort();
-      dispatchScan({ type: 'SHOW_RESULT', image: item.thumbnail, result: item });
-      setIsDrawerOpen(true);
+      changeScene('record', () => {
+          setViewState(ViewState.CAMERA);
+          dispatchScan({ type: 'SHOW_RESULT', image: item.thumbnail, result: item });
+          setIsDrawerOpen(true);
+      }, {
+          photo: item.thumbnail ? row?.querySelector('[data-record-thumbnail]') : null,
+          title: row?.querySelector('[data-record-title]'),
+          sheet: row?.querySelector('[data-record-copy]'),
+      }, () => ({
+          photo: item.thumbnail ? photoFrame.current : null,
+          title: document.getElementById('lorelens-result-title'),
+          sheet: document.getElementById('lorelens-result-sheet'),
+          toggle: document.querySelector('[aria-controls="lorelens-result-sheet"]'),
+          reset: document.querySelector('[data-camera-reset]'),
+      }), keyboard);
   };
 
   // Handlers for Home View transitions
   const navigateTo = (nextView: ViewState) => {
+      finishScene();
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       setViewState(nextView);
   };
-  const startScan = () => dispatchScan({ type: 'OPEN_CAMERA' });
+  const cameraScene = (opening: boolean, keyboard: boolean, update: () => void) => {
+      const home = () => document.querySelector('[data-home-lens]');
+      const shutter = () => document.querySelector('[data-shutter-lens]');
+      navigationFocus.current = opening ? 'camera' : 'home';
+      changeScene('camera', update, { lens: opening ? home() : shutter() },
+        () => ({ lens: opening ? shutter() : home() }), keyboard);
+  };
+  useLayoutEffect(() => {
+      if (!navigationFocus.current || viewState !== ViewState.CAMERA) return;
+      const target = document.querySelector<HTMLButtonElement>(
+        navigationFocus.current === 'home' ? '[data-home-scan]' : '[data-shutter]',
+      );
+      if (target && !target.closest('[inert]')) {
+          target.focus({ preventScroll: true });
+          navigationFocus.current = null;
+      }
+  }, [scan.stage, viewState, isDrawerOpen]);
+  const startScan = (keyboard: boolean) => cameraScene(true, keyboard, () => dispatchScan({ type: 'OPEN_CAMERA' }));
   const openHistory = () => navigateTo(ViewState.HISTORY);
   const openSettings = () => navigateTo(ViewState.SETTINGS);
-  const backToHome = () => {
-      resetCamera();
-      dispatchScan({ type: 'RESET' });
+  const backToHome = (keyboard = false) => {
+      const reset = () => { resetCamera(); dispatchScan({ type: 'RESET' }); };
+      if (scan.stage === 'camera') cameraScene(false, keyboard, reset);
+      else { navigationFocus.current = 'home'; reset(); }
   };
 
   const handleDeferAnalysis = () => {
@@ -388,11 +440,23 @@ const App: React.FC = () => {
     backToHome();
   };
 
+  const resetControl = (
+    <div className="pointer-events-auto fixed start-6 top-12 z-50">
+      <button type="button" data-camera-reset aria-label={t(isDrawerOpen && currentResult ? 'crop.retake' : 'aria.close')}
+        onClick={() => { finishScene(); resetCamera(); }} className="ll-icon-button h-11 w-11 rounded-2xl text-white">
+        <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+  );
+
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden bg-[var(--ll-canvas)] font-sans text-[var(--ll-text)] transition-colors duration-200">
       <input
         ref={fileInputRef}
         type="file"
+        tabIndex={-1}
         accept="image/*"
         aria-label={t('scan.choosePhoto')}
         className="sr-only"
@@ -409,8 +473,9 @@ const App: React.FC = () => {
 
       {/* 1. Camera / Viewfinder Layer (Always rendered in background) */}
       <div
-        aria-hidden={viewState !== ViewState.CAMERA}
-        inert={viewState !== ViewState.CAMERA}
+        data-camera-layer
+        aria-hidden={viewState !== ViewState.CAMERA || (isDrawerOpen && Boolean(currentResult))}
+        inert={viewState !== ViewState.CAMERA || (isDrawerOpen && Boolean(currentResult))}
         className={`absolute inset-0 transition-opacity duration-200 [transition-timing-function:var(--ll-ease-out)] ${viewState === ViewState.CAMERA ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
       >
         
@@ -419,7 +484,9 @@ const App: React.FC = () => {
         </div>
 
         {capturedImage && !isCropping ? (
-            <img src={capturedImage} className="w-full h-full object-cover" alt={t('aria.capturedImage')} />
+            <div ref={photoFrame} className="absolute inset-0 flex items-center justify-center overflow-hidden">
+              <img ref={photoImage} src={capturedImage} className="h-full w-full max-w-none shrink-0 object-cover" alt={t('aria.capturedImage')} />
+            </div>
         ) : (
              <video 
                 ref={videoRef} 
@@ -441,7 +508,7 @@ const App: React.FC = () => {
         
         {/* Analyzing Overlay - Improved Animation */}
         {isAnalyzing && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-md">
+            <div ref={waitingOverlay} role="status" tabIndex={-1} className="absolute inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-md">
                 <div className="relative flex flex-col items-center">
                     <div className="relative flex h-28 w-28 items-center justify-center rounded-full border border-white/14 bg-black/28 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
                         <div className="absolute inset-2 animate-[spin_1.8s_linear_infinite] rounded-full border border-transparent border-t-[var(--ll-accent)]" />
@@ -464,7 +531,7 @@ const App: React.FC = () => {
                     <div className="mt-5 grid grid-cols-2 gap-3">
                         <button
                             type="button"
-                            onClick={() => void processImage(capturedImage)}
+                            onClick={() => { cropOrigin.current = undefined; void processImage(capturedImage); }}
                             className="ll-pressable rounded-xl bg-[var(--ll-accent)] px-4 py-3 font-semibold text-[var(--ll-on-accent)] transition-transform duration-150"
                         >
                             {t('common.retry')}
@@ -490,7 +557,7 @@ const App: React.FC = () => {
                 <div className="absolute inset-x-0 top-0 z-10 flex items-start justify-between px-5 pb-16 pt-[max(1.25rem,env(safe-area-inset-top))]">
                      <button 
                         aria-label={t('aria.close')}
-                        onClick={backToHome} 
+                        onClick={(event) => backToHome(event.detail === 0)}
                         className="ll-icon-button h-11 w-11 rounded-2xl text-white"
                     >
                          <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
@@ -521,6 +588,7 @@ const App: React.FC = () => {
                          {/* Removed capture="environment" to allow Gallery selection on mobile */}
                         {/* Capture Button */}
                         <button 
+                            data-shutter
                             aria-label={isCameraReady ? t('aria.capture') : t('aria.upload')}
                             onClick={() => {
                                 if (isCameraReady) {
@@ -531,7 +599,7 @@ const App: React.FC = () => {
                             }}
                             className="ll-pressable flex h-[4.6rem] w-[4.6rem] items-center justify-center rounded-full border border-white/36 bg-white/10 transition-transform duration-150"
                         >
-                            <div className="h-[3.65rem] w-[3.65rem] rounded-full bg-[#f2efe6] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08),0_4px_18px_rgba(0,0,0,0.35)]"></div>
+                            <div data-shutter-lens className="h-[3.65rem] w-[3.65rem] rounded-full bg-[#f2efe6] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08),0_4px_18px_rgba(0,0,0,0.35)]"></div>
                         </button>
                     </div>
                     
@@ -584,20 +652,10 @@ const App: React.FC = () => {
 
         {(capturedImage && !isCropping || isDrawerOpen) && (
             <>
-                <div className="ll-panel-enter absolute start-6 top-12 z-50">
-                    <button 
-                        aria-label={t('aria.close')}
-                        onClick={resetCamera}
-                        className="ll-icon-button h-11 w-11 rounded-2xl text-white"
-                    >
-                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                    </button>
-                </div>
+                {(!isDrawerOpen || !currentResult) && resetControl}
                 
                 {/* Re-open Drawer Button - Shows when drawer is closed but we have a result */}
-                {capturedImage && !isAnalyzing && (
+                {capturedImage && !currentResult && !isAnalyzing && (
                     <div
                         aria-hidden={isDrawerOpen}
                         inert={isDrawerOpen}
@@ -620,7 +678,7 @@ const App: React.FC = () => {
 
       {/* 2. Home Layer - Transitions away when !isHomeOpen */}
       {viewState === ViewState.CAMERA && (
-          <div className={`absolute inset-0 z-20 transition-[opacity,transform] duration-200 [transition-timing-function:var(--ll-ease-out)] ${isHomeOpen ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-2 opacity-0'}`}>
+          <div data-home-layer inert={!isHomeOpen} aria-hidden={!isHomeOpen} className={`absolute inset-0 z-20 transition-[opacity,transform] duration-200 [transition-timing-function:var(--ll-ease-out)] ${isHomeOpen ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-2 opacity-0'}`}>
               <HomeView 
                 onScanStart={startScan}
                 onOpenHistory={openHistory}
@@ -632,6 +690,10 @@ const App: React.FC = () => {
       {/* Result Drawer */}
       <ResultDrawer
         result={currentResult}
+        canReopen={Boolean(capturedImage)}
+        resetControl={resetControl}
+        fromHistory={Boolean(currentResult && 'id' in currentResult)}
+        onOpen={() => setIsDrawerOpen(true)}
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
         onShowNotification={showNotification}

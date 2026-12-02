@@ -1,7 +1,7 @@
 
-import React, { useEffect, useRef, useState } from 'react';
-import { LazyMotion, useDragControls, useReducedMotion, type PanInfo, type TargetAndTransition } from 'motion/react';
-import * as m from 'motion/react-m';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { animate, useMotionValue } from 'motion/react';
+import { dialogKeys, finishScene, motionTime, useSystemReducedMotion } from '../utils/viewMotion';
 import { useTranslation } from 'react-i18next';
 import { DecipherResult } from '../types';
 import { triggerHaptic } from '../utils';
@@ -13,10 +13,12 @@ interface ResultDrawerProps {
   result: DecipherResult | null;
   isOpen: boolean;
   onClose: () => void;
+  onOpen?: () => void;
+  canReopen?: boolean;
+  resetControl?: React.ReactNode;
+  fromHistory?: boolean;
   onShowNotification?: (msg: string) => void;
 }
-
-const loadMotionFeatures = () => import('../motionFeatures').then((module) => module.default);
 
 const projectMomentum = (velocity: number, decelerationRate = 0.99) => (
   (velocity / 1000) * decelerationRate / (1 - decelerationRate)
@@ -37,80 +39,131 @@ export const shouldDismissResultDrawer = ({
   return projectedY >= threshold;
 };
 
-export const ResultDrawer: React.FC<ResultDrawerProps> = ({ 
-    result, 
-    isOpen, 
-    onClose, 
-    onShowNotification
-}) => {
+export const ResultDrawer = (props: ResultDrawerProps) => props.result
+  ? <ResultPanel {...props} result={props.result} />
+  : null;
+
+function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, resetControl, onShowNotification }:
+  ResultDrawerProps & { result: DecipherResult }) {
   const { t } = useTranslation();
   const { readAloudEnabled: showAudioPlayer, language, reduceMotion } = useSettingsStore();
+  const prefersReducedMotion = useSystemReducedMotion();
+  const quiet = Boolean(reduceMotion || prefersReducedMotion);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
-  const [isDismissing, setIsDismissing] = useState(false);
-  const [animationTarget, setAnimationTarget] = useState<TargetAndTransition>({
-    y: 0,
-    opacity: 1,
-    transition: { type: 'spring', bounce: 0, duration: 0.32 },
-  });
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const dragControls = useDragControls();
-  const prefersReducedMotion = useReducedMotion();
-  const shouldReduceMotion = reduceMotion || prefersReducedMotion;
+  const frame = useRef<HTMLDivElement>(null);
+  const shell = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const openedAnchor = useRef<HTMLSpanElement>(null);
+  const closedAnchor = useRef<HTMLSpanElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const toggleSkin = useRef<HTMLSpanElement>(null);
+  const progress = useMotionValue(fromHistory && isOpen ? 1 : 0);
+  const travel = useRef(1);
+  const wasOpen = useRef(false);
+  const keyboard = useRef(false);
+  const release = useRef(0);
+  const drag = useRef<{ pointer: number; y: number; lastY: number; time: number; velocity: number; start: number } | null>(null);
+
   const stopAudio = () => {
     cancelSpeech();
     setIsPlaying(false);
     setIsLoadingAudio(false);
   };
-
   useEffect(() => {
-    if (!isOpen) {
-      stopAudio();
-    } else {
-      setIsDismissing(false);
-      setAnimationTarget({
-        y: 0,
-        opacity: 1,
-        transition: shouldReduceMotion
-          ? { duration: 0.14, ease: 'easeOut' }
-          : { type: 'spring', bounce: 0, duration: 0.32 },
-      });
-      triggerHaptic(50);
-    }
+    if (isOpen) triggerHaptic(50);
+    else stopAudio();
     return () => cancelSpeech();
-  }, [isOpen, shouldReduceMotion]);
+  }, [isOpen]);
 
-  const dismissDrawer = (velocity = 0, hasMomentum = false) => {
-    setIsDismissing(true);
-    if (shouldReduceMotion) {
-      setAnimationTarget({ opacity: 0, transition: { duration: 0.14, ease: 'easeOut' } });
-    } else {
-      const dismissalY = Math.max(window.innerHeight, drawerRef.current?.offsetHeight || 0);
-      setAnimationTarget({
-        y: dismissalY,
-        opacity: 0.9,
-        transition: {
-          type: 'spring',
-          bounce: hasMomentum ? 0.18 : 0,
-          duration: 0.32,
-          velocity,
-        },
-      });
+  // Both anchors stay in layout. The button hit target is already at its final position.
+  useLayoutEffect(() => {
+    const host = frame.current, sheet = shell.current, skin = toggleSkin.current;
+    if (!host || !sheet || !openedAnchor.current || !closedAnchor.current) return;
+    let distance = 0, width = 0, height = 0, small = 0, large = 0;
+    function draw(value: number) {
+      const p = Math.max(0, Math.min(1, value));
+      const rest = 1 - p;
+      const moving = !quiet && p < 1 && (p > 0 || isOpen);
+      sheet!.style.visibility = p <= 0 && !isOpen ? 'hidden' : '';
+      sheet!.style.opacity = quiet ? String(p) : '';
+      sheet!.style.transform = moving ? `translateY(${rest * travel.current}px)` : '';
+      sheet!.style.clipPath = moving
+        ? `inset(0 ${rest * Math.max(0, width - small) / 2}px ${rest * Math.max(0, height - small)}px round ${16 + 16 * p}px ${16 + 16 * p}px ${16 * rest}px ${16 * rest}px)`
+        : '';
+      sheet!.style.backgroundColor = moving ? 'var(--ll-surface-solid)' : '';
+      if (content.current) content.current.style.opacity = moving ? String(Math.min(1, Math.max(0, (p - 0.48) / 0.52))) : '';
+      if (!skin) return;
+      const scale = (small + (large - small) * p) / (isOpen ? large : small);
+      const dy = (isOpen ? rest : -p) * distance;
+      skin.style.transform = quiet ? '' : `translateY(${dy}px) scale(${scale || 1})`;
+      skin.style.opacity = quiet ? String(0.55 + 0.45 * Math.abs(2 * p - 1)) : '';
+      const chevron = skin.firstElementChild as SVGElement | null;
+      if (chevron) chevron.style.transform = `rotate(${180 * (quiet ? (isOpen ? 0 : 1) : rest)}deg)`;
     }
+    function measure() {
+      const top = openedAnchor.current!.getBoundingClientRect();
+      const bottom = closedAnchor.current!.getBoundingClientRect();
+      const box = host!.getBoundingClientRect();
+      large = top.height || 44;
+      small = bottom.height || 54;
+      height = box.height;
+      width = box.width;
+      travel.current = Math.max(1, bottom.top - box.top);
+      distance = bottom.top + small / 2 - top.top - large / 2;
+      draw(progress.get());
+    }
+    measure();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    observer?.observe(host);
+    const unsubscribe = progress.on('change', draw);
+    const resize = () => {
+      drag.current = null;
+      progress.stop();
+      progress.set(isOpen ? 1 : 0);
+      measure();
+    };
+    window.addEventListener('resize', resize);
+    return () => { window.removeEventListener('resize', resize); observer?.disconnect(); unsubscribe(); };
+  }, [progress, quiet, isOpen]);
+
+  const settle = (open: boolean, velocity = 0) => {
+    progress.stop();
+    const duration = motionTime(400, 260, keyboard.current) / 1000;
+    keyboard.current = false;
+    animate(progress, open ? 1 : 0, quiet
+      ? { duration: 0.14, ease: 'linear' }
+      : { type: 'spring', duration, bounce: 0, velocity });
   };
-
-  const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    const drawerHeight = drawerRef.current?.getBoundingClientRect().height || window.innerHeight;
-    if (shouldDismissResultDrawer({ offsetY: info.offset.y, velocityY: info.velocity.y, drawerHeight })) {
-      dismissDrawer(info.velocity.y, true);
-      return;
+  useLayoutEffect(() => {
+    settle(isOpen, release.current);
+    release.current = 0;
+    if (isOpen && !wasOpen.current) frame.current?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
+    else if (!isOpen && wasOpen.current) {
+      const target = canReopen ? toggle.current : document.querySelector<HTMLElement>('[data-shutter]');
+      target?.focus({ preventScroll: true });
     }
+    wasOpen.current = isOpen;
+    return () => progress.stop();
+  }, [isOpen, quiet]);
 
-    setAnimationTarget({
-      y: 0,
-      opacity: 1,
-      transition: { type: 'spring', bounce: 0, duration: 0.32, velocity: info.velocity.y },
-    });
+  const close = (byKeyboard: boolean, velocity = 0) => {
+    finishScene();
+    keyboard.current = byKeyboard;
+    release.current = velocity;
+    triggerHaptic(24);
+    onClose();
+  };
+  const endDrag = (event: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
+    const gesture = drag.current;
+    if (!gesture || event.pointerId !== gesture.pointer) return;
+    drag.current = null;
+    const offsetY = event.clientY - gesture.y;
+    const velocity = performance.now() - gesture.time < 85 ? gesture.velocity : 0;
+    const drawerHeight = frame.current?.offsetHeight || window.innerHeight;
+    const projected = -velocity / travel.current;
+    if (!cancelled && shouldDismissResultDrawer({ offsetY, velocityY: velocity, drawerHeight })) close(false, projected);
+    else settle(isOpen, cancelled ? 0 : projected);
   };
 
   const handlePlayAudio = async () => {
@@ -156,7 +209,6 @@ export const ResultDrawer: React.FC<ResultDrawerProps> = ({
     }
   };
 
-  if (!result || !isOpen) return null;
   // Dynamic Styles
   const cardBg = 'bg-[var(--ll-surface-strong)] border-[var(--ll-border)]';
   const textMain = 'text-[var(--ll-text)]';
@@ -171,61 +223,61 @@ export const ResultDrawer: React.FC<ResultDrawerProps> = ({
   const actionText = 'text-[var(--ll-accent)]';
 
   return (
-    <LazyMotion features={loadMotionFeatures} strict>
-    <m.div
-      ref={drawerRef}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="lorelens-result-title"
-      className="fixed inset-x-0 bottom-0 z-40"
-      initial={shouldReduceMotion ? { opacity: 0 } : { y: '100%', opacity: 0.92 }}
-      animate={animationTarget}
-      drag={shouldReduceMotion || isDismissing ? false : 'y'}
-      dragControls={dragControls}
-      dragListener={false}
-      dragConstraints={{ top: 0, bottom: 0 }}
-      dragElastic={{ top: 0, bottom: 0.28 }}
-      dragMomentum={false}
-      onDragEnd={handleDragEnd}
-      onAnimationComplete={() => {
-        if (!isDismissing) return;
-        triggerHaptic(24);
-        onClose();
-      }}
-    >
-      <div className="relative mx-auto w-full max-w-lg">
-        <div 
-            className="absolute -top-14 inset-x-0 flex justify-center"
-        >
-            <button 
-                aria-label={t('aria.close')}
-                onClick={() => dismissDrawer()}
-                className="ll-icon-button h-11 w-11 rounded-2xl text-white"
-            >
-                <IconChevronDown className="w-6 h-6" />
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40"
+      role={isOpen ? 'dialog' : undefined} aria-modal={isOpen || undefined}
+      aria-labelledby={isOpen ? 'lorelens-result-title' : undefined}
+      onKeyDown={event => { if (isOpen) dialogKeys(event, () => close(true)); }}>
+      {isOpen && resetControl}
+      <div ref={frame} className="relative mx-auto h-[88dvh] w-full max-w-lg">
+        <span ref={openedAnchor} aria-hidden="true" className="invisible absolute -top-14 h-11 w-11" />
+        <span ref={closedAnchor} aria-hidden="true" className="invisible absolute bottom-10 h-[calc(3.25rem+2px)] w-[calc(3.25rem+2px)]" />
+        {(isOpen || canReopen) && (
+          <div className={`absolute inset-x-0 z-10 flex justify-center ${isOpen ? '-top-14' : 'bottom-10'}`}>
+            <button ref={toggle} type="button" aria-label={t(isOpen ? 'aria.close' : 'result.essence')}
+              aria-expanded={isOpen} aria-controls="lorelens-result-sheet"
+              className={`pointer-events-auto relative rounded-2xl ${isOpen ? 'h-11 w-11' : 'h-[calc(3.25rem+2px)] w-[calc(3.25rem+2px)]'}`}
+              onClick={event => {
+                keyboard.current = event.detail === 0;
+                if (isOpen) close(keyboard.current);
+                else onOpen?.();
+              }}>
+              <span ref={toggleSkin} className="ll-icon-button absolute inset-0 rounded-2xl text-white">
+                <IconChevronDown className="h-6 w-6" />
+              </span>
             </button>
-        </div>
-
-        <div className={`ll-sheet-material relative h-[88dvh] overflow-hidden rounded-t-[2rem] border-t ${cardBg}`}>
-            <div
-                data-result-drawer-handle
-                className="ll-drag-handle absolute inset-x-0 top-0 z-10 flex h-9 cursor-grab items-center justify-center active:cursor-grabbing"
-                onPointerDown={(event) => {
-                  if (!shouldReduceMotion) dragControls.start(event);
-                }}
-                aria-hidden="true"
-            >
-                <div className="h-1 w-10 rounded-full bg-[var(--ll-border-strong)]" />
+          </div>
+        )}
+        <div id="lorelens-result-sheet" ref={shell} inert={!isOpen} aria-hidden={!isOpen}
+          className={`ll-sheet-material relative h-full overflow-hidden rounded-t-[2rem] border-t ${isOpen ? 'pointer-events-auto' : ''} ${cardBg}`}>
+            <div data-result-drawer-handle aria-hidden="true"
+              className="ll-drag-handle absolute inset-x-0 top-0 z-10 flex h-9 cursor-grab items-center justify-center active:cursor-grabbing"
+              onPointerDown={event => {
+                if (quiet || !event.isPrimary || event.button !== 0) return;
+                progress.stop();
+                drag.current = { pointer: event.pointerId, y: event.clientY, lastY: event.clientY, time: performance.now(), velocity: 0, start: progress.get() };
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={event => {
+                const g = drag.current;
+                if (!g || event.pointerId !== g.pointer) return;
+                const now = performance.now();
+                if (now > g.time) g.velocity = (event.clientY - g.lastY) * 1000 / Math.max(8, now - g.time);
+                g.lastY = event.clientY;
+                g.time = now;
+                progress.set(Math.max(0, Math.min(1, g.start - (event.clientY - g.y) / travel.current)));
+              }}
+              onPointerUp={event => endDrag(event)} onPointerCancel={event => endDrag(event, true)}
+              onLostPointerCapture={event => endDrag(event, true)}>
+              <div className="h-1 w-10 rounded-full bg-[var(--ll-border-strong)]" />
             </div>
-
-            <div className="no-scrollbar h-full overflow-y-auto overflow-x-hidden overscroll-contain">
+            <div ref={content} className="no-scrollbar h-full overflow-y-auto overflow-x-hidden overscroll-contain">
               <div className="relative space-y-7 px-6 pb-[max(3rem,env(safe-area-inset-bottom))] pt-10 sm:px-8">
                 
                 {/* Header: Title & Actions */}
                 <div className="flex items-start justify-between gap-5">
                     <div className="min-w-0">
                         <p className={`mb-3 font-mono text-[9px] uppercase tracking-[0.22em] ${textMuted}`}>01 · {t('result.essence')}</p>
-                        <h2 id="lorelens-result-title" className={`font-serif text-[clamp(2.65rem,11vw,4rem)] font-normal leading-[0.94] tracking-[-0.04em] ${textMain}`}>
+                        <h2 id="lorelens-result-title" tabIndex={-1} className={`outline-none font-serif text-[clamp(2.65rem,11vw,4rem)] font-normal leading-[0.94] tracking-[-0.04em] ${textMain}`}>
                             {result.title}
                         </h2>
                     </div>
@@ -314,7 +366,6 @@ export const ResultDrawer: React.FC<ResultDrawerProps> = ({
             </div>
         </div>
       </div>
-    </m.div>
-    </LazyMotion>
+    </div>
   );
-};
+}

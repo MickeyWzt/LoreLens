@@ -4,7 +4,7 @@ import path from 'node:path';
 import '@testing-library/jest-dom/vitest';
 import type { ReactElement } from 'react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
@@ -13,6 +13,8 @@ import App from '../App';
 import { HistoryView } from '../components/HistoryView';
 import { SettingsView } from '../components/SettingsView';
 import { ResultDrawer, shouldDismissResultDrawer } from '../components/ResultDrawer';
+import * as ai from '../services/aiService';
+import type { DailyRecapResult } from '../types';
 import { useHistoryStore } from '../store/useHistoryStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 
@@ -207,6 +209,53 @@ describe('accessible app states', () => {
     />);
 
     expect(screen.queryByRole('dialog', { hidden: true })).not.toBeInTheDocument();
+  });
+
+  test('closing a recap cancels its request and a late response cannot replace a reopened report', async () => {
+    const user = userEvent.setup();
+    useHistoryStore.setState({ history: [{
+      id: 'today', timestamp: Date.now(), title: 'Gate', essence: 'Threshold',
+      mirrorInsight: 'Pause', philosophy: 'Notice', quickAction: 'Look up',
+    }] });
+    const requests: Array<{ signal?: AbortSignal; resolve: (data: DailyRecapResult) => void }> = [];
+    const fetchRecap = vi.spyOn(ai, 'generateDailyRecap').mockImplementation((_items, _language, signal) =>
+      new Promise(resolve => { requests.push({ signal, resolve }); }));
+    const report = { archetype: 'Second report', score: 76, mood: 'Calm', tags: [], journal: 'Today', philosophicalTake: 'Notice' };
+    try {
+      renderLocalized(<HistoryView onSelect={() => undefined} onClose={() => undefined} />);
+      const opener = screen.getByRole('button', { name: english.history.recapButton });
+      await user.click(opener);
+      expect(within(screen.getByRole('dialog')).getByRole('button', { name: english.aria.close })).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(requests[0].signal?.aborted).toBe(true);
+      expect(opener).toHaveFocus();
+      await user.click(opener);
+      await act(async () => { requests[1].resolve(report); });
+      await act(async () => { requests[0].resolve({ ...report, archetype: 'Stale report' }); });
+      expect(screen.getByRole('heading', { name: /Second report/ })).toHaveFocus();
+      expect(screen.queryByText(/Stale report/)).not.toBeInTheDocument();
+    } finally {
+      fetchRecap.mockRestore();
+    }
+  });
+
+  test('the same drawer toggle survives close and receives focus for keyboard reopening', async () => {
+    const user = userEvent.setup();
+    const result = { title: 'Gate', essence: 'Threshold', mirrorInsight: 'Pause', philosophy: 'Notice', quickAction: 'Look up' };
+    const onClose = vi.fn(), onOpen = vi.fn();
+    const panel = (open: boolean) => <I18nextProvider i18n={testI18n}>
+      <ResultDrawer result={result} isOpen={open} canReopen onClose={onClose} onOpen={onOpen} />
+    </I18nextProvider>;
+    const { rerender } = render(panel(true));
+    const toggle = screen.getByRole('button', { name: english.aria.close });
+    expect(screen.getByRole('heading', { name: 'Gate' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledOnce();
+    rerender(panel(false));
+    expect(screen.getByRole('button', { name: english.result.essence })).toBe(toggle);
+    expect(toggle).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(onOpen).toHaveBeenCalledOnce();
   });
 
   test('result drawer dismissal follows downward distance and momentum', () => {
