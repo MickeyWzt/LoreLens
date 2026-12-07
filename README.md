@@ -19,7 +19,7 @@ LoreLens 是面向全球旅行场景的文化解读 PWA。用户可以拍照或�
 ## 主要能力
 
 - 扫描状态机：主页、相机、裁剪、分析、结果、错误和待处理状态互斥，离开页面会取消过期分析请求。
-- 多 AI Provider：默认使用 Qwen 识图、DeepSeek 生成文字总结，可配置 Gemini 为备用。
+- 公开测试版使用 Qwen 3.8 Flash 识图和生成共鸣回顾，也支持显式配置 DeepSeek 文字服务或 Gemini 备用服务。
 - 自然朗读：中文和英文使用小米 `mimo-v2.5-tts`；日、韩、西、法、德、意、葡、俄语使用低延迟的 `qwen3-tts-flash`；阿拉伯语、离线或云端故障时使用设备语音。
 - 安全服务端：API Key 只保存在服务端环境变量中；包含 10 MB 请求限制、超时、速率限制、安全响应头、请求 ID 和不记录请求正文的结构化日志。
 - 可靠定位：高精度 GPS → 低精度 GPS → 上次有效位置 → 可选 IP 粗略位置 → 明确不可用，不会伪造默认城市。
@@ -52,12 +52,12 @@ npm run dev
 ```dotenv
 VISION_PROVIDER=qwen
 QWEN_API_KEY=your_qwen_key
-TEXT_PROVIDER=deepseek
-DEEPSEEK_API_KEY=your_deepseek_key
+TEXT_PROVIDER=qwen
+QWEN_TEXT_MODEL=qwen3.8-flash
 MIMO_API_KEY=your_mimo_key
 ```
 
-Qwen 负责单张图片解读；DeepSeek 只在用户主动生成“共鸣回顾”时处理文字记录。未配置 AI 时，应用仍可启动并验证相机、裁剪、离线记录、历史、地图和设置，分析操作会显示明确的“服务尚未配置”状态。
+识图和共鸣回顾共用 Qwen 的密钥。用户主动生成回顾时，服务端把记录中的文字发送给回顾模型。未配置 AI 时，应用仍可启动并验证相机、裁剪、离线记录、历史、地图和设置，分析操作会显示明确的“服务尚未配置”状态。
 
 ## 环境变量
 
@@ -78,7 +78,8 @@ Qwen 负责单张图片解读；DeepSeek 只在用户主动生成“共鸣回顾
 | `QWEN_TTS_MODEL` | `qwen3-tts-flash` | 日、韩、西、法、德、意、葡、俄语云端朗读模型 |
 | `QWEN_TTS_BASE_URL` | `https://dashscope.aliyuncs.com/api/v1` | 千问原生 TTS API Base URL |
 | `QWEN_TTS_VOICE` | `Cherry` | 千问多语言系统音色 |
-| `TEXT_PROVIDER` | `deepseek` | 文字 Provider：`deepseek` 或 `gemini` |
+| `TEXT_PROVIDER` | `qwen` | 可选 `qwen`、`deepseek` 或 `gemini`。已有部署配置了 DeepSeek 密钥并省略此项时，继续使用 DeepSeek。 |
+| `QWEN_TEXT_MODEL` | `qwen3.8-flash` | 共鸣回顾使用的 Qwen 文字模型 |
 | `DEEPSEEK_API_KEY` | 空 | DeepSeek 服务端密钥 |
 | `DEEPSEEK_TEXT_MODEL` | `deepseek-chat` | DeepSeek 文字模型 |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/v1` | DeepSeek Base URL |
@@ -111,10 +112,9 @@ npm start
 
 ## Render 公开测试版
 
-仓库根目录的 `render.yaml` 定义了完整的 Node Web Service。点击上方 **Deploy to Render**，在创建 Blueprint 时填写四个 Secret：
+仓库根目录的 `render.yaml` 定义了完整的 Node Web Service。创建 Blueprint 时可以配置以下密钥。
 
 - `QWEN_API_KEY`
-- `DEEPSEEK_API_KEY`
 - `MIMO_API_KEY`
 - `UNSPLASH_ACCESS_KEY`
 

@@ -58,7 +58,7 @@ export function generateDailyRecap(
   return apiRequest('/api/ai/recap', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ records: items, language }),
+    body: JSON.stringify({ records: items.map(({ thumbnail, ...record }) => record), language }),
     signal,
   });
 }

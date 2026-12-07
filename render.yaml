@@ -30,13 +30,9 @@ services:
       - key: QWEN_BASE_URL
         value: https://dashscope.aliyuncs.com/compatible-mode/v1
       - key: TEXT_PROVIDER
-        value: deepseek
-      - key: DEEPSEEK_API_KEY
-        sync: false
-      - key: DEEPSEEK_TEXT_MODEL
-        value: deepseek-v4-flash
-      - key: DEEPSEEK_BASE_URL
-        value: https://dashscope.aliyuncs.com/compatible-mode/v1
+        value: qwen
+      - key: QWEN_TEXT_MODEL
+        value: qwen3.8-flash
       - key: AI_TIMEOUT_MS
         value: 90000
       - key: MIMO_API_KEY

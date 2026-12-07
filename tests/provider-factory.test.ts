@@ -5,6 +5,33 @@ async function loadProviders() {
 }
 
 describe('AI provider factory', () => {
+  test('sends recap text to Qwen Flash with the Qwen credential and omits stored photos', async () => {
+    const { createAiService } = await import('../server/ai/providers');
+    const { readServerConfig } = await import('../server/config');
+    const { ai, capabilities } = readServerConfig({
+      TEXT_PROVIDER: 'qwen', QWEN_API_KEY: 'qwen-key', DEEPSEEK_API_KEY: 'other-key',
+      QWEN_BASE_URL: 'https://qwen.example/v1', QWEN_VISION_MODEL: 'different-vision-model',
+    });
+    expect(capabilities.text).toBe(true);
+    const answer = { journal: 'Today', score: 70, mood: 'Curious', tags: ['City'], philosophicalTake: 'Look up', archetype: 'Observer' };
+    const fetchImpl = vi.fn().mockResolvedValue({
+      ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(answer) } }] }),
+    });
+    const service = createAiService(ai, fetchImpl as unknown as typeof fetch);
+    const photo = 'data:image/jpeg;base64,' + 'x'.repeat(25_000);
+    const response = await service.recap({ language: 'en', records: [{ title: 'First', thumbnail: photo }, { title: 'Last observation' }] });
+    expect(response).toEqual(answer);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('https://qwen.example/v1/chat/completions');
+    expect(init.headers.Authorization).toBe('Bearer qwen-key');
+    const body = JSON.parse(init.body);
+    expect(body.model).toBe('qwen3.8-flash');
+    expect(body.messages[0].content).toContain('Last observation');
+    expect(body.messages[0].content).not.toContain('data:image');
+    expect(readServerConfig({ DASHSCOPE_API_KEY: 'alias' }).ai.text.apiKey).toBe('alias');
+    expect(readServerConfig({ DEEPSEEK_API_KEY: 'legacy' }).ai.text.provider).toBe('deepseek');
+  });
+
   test('routes vision to Qwen and recap text to DeepSeek', async () => {
     const module = await loadProviders();
     expect(module).not.toBeNull();
