@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HistoryItem, DailyRecapResult } from '../types';
 import { IconChevronDown, IconJournal } from './Icons';
@@ -9,10 +9,11 @@ import { localizeApiError } from '../services/errorMessages';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useHistoryStore } from '../store/useHistoryStore';
 import { getAccentStyles } from '../utils/accent';
+import { changeScene, dialogKeys, finishScene } from '../utils/viewMotion';
 import { getPaletteThemeColors } from '../utils/palettes';
 
 interface HistoryViewProps {
-  onSelect: (item: HistoryItem) => void;
+  onSelect: (item: HistoryItem, row?: HTMLElement, keyboard?: boolean) => void;
   onClose: () => void;
   onShowNotification?: (msg: string) => void;
 }
@@ -48,7 +49,7 @@ const ResonanceFractal = ({ score, isDark }: { score: number, isDark: boolean })
     const secColor = palette.secondary;
 
     return (
-        <div className="relative w-40 h-40 flex items-center justify-center">
+        <div data-recap-ring className="relative w-40 h-40 rounded-full flex items-center justify-center">
             {/* Spinning background Aura */}
             <div className="absolute inset-0 rounded-full blur-2xl opacity-20" style={{ backgroundColor: mainColor, transform: `scale(${scale})` }}></div>
             
@@ -161,6 +162,43 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
   const [isGenerating, setIsGenerating] = useState(false);
   const [recapData, setRecapData] = useState<DailyRecapResult | null>(null);
   const [todayItems, setTodayItems] = useState<HistoryItem[]>([]);
+  const list = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLDivElement>(null);
+  const recapModal = useRef<HTMLDivElement>(null);
+  const recapRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => { recapRequest.current?.abort(); }, []);
+
+  // The same persisted ID can occupy either the pending row or the completed row.
+  const changeList = (update: () => void, keyboard = false, focus?: () => HTMLElement | null | undefined) => {
+    const ids = new Map<string, number>();
+    const visible = () => {
+      const shared: Record<string, Element | null> = {};
+      const viewport = list.current?.getBoundingClientRect();
+      if (!viewport) return shared;
+      for (const row of list.current!.querySelectorAll<HTMLElement>('[data-list-id]')) {
+        const box = row.getBoundingClientRect();
+        if (box.bottom <= viewport.top || box.top >= viewport.bottom) continue;
+        const id = row.dataset.listId!;
+        if (!ids.has(id)) ids.set(id, ids.size);
+        const key = 'row-' + ids.get(id);
+        shared[key] = row;
+        shared[key + '-photo'] = row.querySelector('[data-record-thumbnail]');
+        shared[key + '-copy'] = row.querySelector('[data-record-copy]');
+        shared[key + '-check'] = row.querySelector('[data-record-check]');
+      }
+      return shared;
+    };
+    changeScene('list', update, visible(), () => {
+      focus?.()?.focus({ preventScroll: true });
+      return visible();
+    }, keyboard);
+  };
+
+  const edit = (enabled: boolean, keyboard: boolean) => changeList(() => {
+    setIsEditMode(enabled);
+    setSelectedIds([]);
+  }, keyboard, () => header.current?.querySelector<HTMLElement>(enabled ? '[data-select-all]' : '[data-manage]'));
+
   const actionableRecords = records.filter((record) => record.status !== 'complete');
 
   const retryRecord = async (record: AnalysisRecordV2) => {
@@ -170,12 +208,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
     }
     try {
       const result = await decipherImage(record.image, record.location, record.language);
-      updateRecord(record.id, {
+      changeList(() => updateRecord(record.id, {
         status: 'complete',
         result,
         error: undefined,
         updatedAt: Date.now(),
-      });
+      }));
       onShowNotification?.(t('history.retrySuccess'));
     } catch (error) {
       const details: ApiError = error && typeof error === 'object' && 'details' in error
@@ -205,18 +243,41 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
     );
   };
 
-  const handleDeleteSelected = () => {
-    if (selectedIds.length === 0) return;
-    
-    const newHistory = history.filter(item => !selectedIds.includes(item.id));
-    setHistory(newHistory);
-    
-    onShowNotification?.(t('history.deleted', { count: selectedIds.length }));
-    setSelectedIds([]);
-    setIsEditMode(false);
+  const handleDeleteSelected = (event: React.MouseEvent) => {
+    if (!selectedIds.length) return;
+    const firstRemoved = history.findIndex(item => selectedIds.includes(item.id));
+    const survivors = history.filter(item => !selectedIds.includes(item.id));
+    const next = survivors[Math.min(firstRemoved, survivors.length - 1)];
+    changeList(() => {
+      setHistory(survivors);
+      setSelectedIds([]);
+      setIsEditMode(false);
+      onShowNotification?.(t('history.deleted', { count: selectedIds.length }));
+    }, event.detail === 0, () => {
+      const rows = Array.from<HTMLElement>(list.current?.querySelectorAll<HTMLElement>('[data-list-id]') || []);
+      return rows.find(row => row.dataset.listId === next?.id) || header.current?.querySelector('[data-close-history]');
+    });
   };
 
-  const handleRecapClick = async () => {
+  const recapButton = () => header.current?.querySelector<HTMLButtonElement>('[data-recap-button]');
+  const buttonParts = () => ({ ring: recapButton(), journal: recapButton()?.querySelector('svg'), label: recapButton()?.querySelector('span') });
+  const modalParts = () => ({
+    ring: recapModal.current?.querySelector('[data-recap-ring]'),
+    journal: recapModal.current?.querySelector('[data-recap-journal] svg'),
+  });
+  const closeRecap = (keyboard = false) => {
+    recapRequest.current?.abort();
+    recapRequest.current = null;
+    changeScene('recap', () => {
+      setShowRecap(false);
+      setIsGenerating(false);
+      setRecapData(null);
+    }, modalParts(), () => {
+      recapButton()?.focus({ preventScroll: true });
+      return buttonParts();
+    }, keyboard);
+  };
+  const handleRecapClick = async (event: React.MouseEvent) => {
     // Filter for items from "today"
     const today = new Date().setHours(0, 0, 0, 0);
     const items = history.filter(item => {
@@ -229,19 +290,35 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
         return;
     }
 
-    setTodayItems(items);
-    setShowRecap(true);
-    setIsGenerating(true);
-    setRecapData(null);
+    recapRequest.current?.abort();
+    const controller = new AbortController();
+    recapRequest.current = controller;
+    const keyboard = event.detail === 0;
+    changeScene('recap', () => {
+      setTodayItems(items);
+      setShowRecap(true);
+      setIsGenerating(true);
+      setRecapData(null);
+    }, buttonParts(), () => {
+      recapModal.current?.querySelector('button')?.focus({ preventScroll: true });
+      return modalParts();
+    }, keyboard);
 
     try {
-        const result = await generateDailyRecap(items, language);
+      const result = await generateDailyRecap(items, language, controller.signal);
+      if (controller.signal.aborted) return;
+      changeScene('recap', () => {
+        if (controller.signal.aborted) return;
         setRecapData(result);
-    } catch (error) {
-        onShowNotification?.(t('history.journalFailed'));
-        setShowRecap(false);
-    } finally {
         setIsGenerating(false);
+      }, modalParts(), () => {
+        recapModal.current?.querySelector('h2')?.focus({ preventScroll: true });
+        return modalParts();
+      }, keyboard);
+    } catch {
+      if (controller.signal.aborted) return;
+      closeRecap(keyboard);
+      onShowNotification?.(t('history.journalFailed'));
     }
   };
 
@@ -258,7 +335,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
     <div role="region" aria-label={t('history.title')} className={`absolute inset-0 z-30 flex flex-col ${bgClass}`}>
         
         {/* Header */}
-        <div className={`sticky top-0 z-10 border-b px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] backdrop-blur-xl ${headerBgClass}`}>
+        <div ref={header} inert={showRecap} className={`sticky top-0 z-10 border-b px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] backdrop-blur-xl ${headerBgClass}`}>
           <div className="mx-auto flex max-w-lg flex-col items-stretch gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
             {isEditMode ? (
                 <div className="flex items-center gap-2">
@@ -277,6 +354,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                 {isEditMode ? (
                     <>
                         <button 
+                            data-select-all
                             onClick={toggleSelectAll}
                             className={`ll-pressable flex min-w-0 flex-1 items-center justify-center rounded-xl border px-3 py-2 font-mono text-[10px] tracking-wide transition-transform duration-150 sm:flex-none ${
                                 selectedIds.length === history.length && history.length > 0
@@ -287,10 +365,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                             {selectedIds.length === history.length && history.length > 0 ? t('history.deselectAll') : t('history.selectAll')}
                         </button>
                         <button 
-                            onClick={() => {
-                                setIsEditMode(false);
-                                setSelectedIds([]);
-                            }}
+                            onClick={event => edit(false, event.detail === 0)}
                             className={`ll-pressable shrink-0 rounded-xl border px-3 py-2 text-xs font-semibold transition-transform duration-150 ${
                                 'border-[var(--ll-border)] bg-[var(--ll-surface)] hover:bg-[var(--ll-accent-soft)]'
                             }`}
@@ -303,6 +378,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                         {history.length > 0 && (
                             <>
                                 <button 
+                                    data-recap-button
                                     onClick={handleRecapClick}
                                     className={`ll-pressable flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border px-3 py-2 transition-transform duration-150 sm:flex-none ${accent.lightBg} ${accent.text} ${accent.border}`}
                                 >
@@ -310,10 +386,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                                     <span className="text-center text-sm font-medium leading-tight">{t('history.recapButton')}</span>
                                 </button>
                                 <button 
-                                    onClick={() => {
-                                        setIsEditMode(true);
-                                        setSelectedIds([]);
-                                    }}
+                                    data-manage
+                                    onClick={event => edit(true, event.detail === 0)}
                                     className={`ll-pressable shrink-0 rounded-xl border px-3 py-2 text-sm font-semibold transition-transform duration-150 ${
                                 'border-[var(--ll-border)] bg-[var(--ll-surface)] hover:bg-[var(--ll-accent-soft)]'
                                     }`}
@@ -324,7 +398,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                         )}
                         <button 
                             aria-label={t('aria.close')}
-                            onClick={onClose} 
+                            data-close-history
+                            onClick={() => { finishScene(); onClose(); }}
                             className={`ll-pressable flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-transform duration-150 ${iconBtnClass}`}
                         >
                             <IconChevronDown className="w-6 h-6" />
@@ -336,14 +411,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
         </div>
 
         {/* List Content */}
-        <div className="flex-1 overflow-y-auto">
+        <div ref={list} inert={showRecap} className="flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-lg space-y-3 px-5 py-5">
             {actionableRecords.map((record) => (
-                <div key={record.id} className={`flex gap-4 rounded-[1.4rem] border p-4 ${itemBgClass}`}>
-                    <div className="h-18 w-18 shrink-0 overflow-hidden rounded-[1rem] bg-gray-800">
+                <div key={record.id} data-list-id={record.id} className={`flex gap-4 rounded-[1.4rem] border p-4 ${itemBgClass}`}>
+                    <div data-record-thumbnail className="h-18 w-18 shrink-0 overflow-hidden rounded-[1rem] bg-gray-800">
                         {record.thumbnail && <img src={record.thumbnail} alt="" className="w-full h-full object-cover" />}
                     </div>
-                    <div className="flex-1 min-w-0">
+                    <div data-record-copy className="flex-1 min-w-0">
                         <p className="font-medium">{record.status === 'pending' ? t('history.pending') : t('history.failed')}</p>
                         <p className={`text-xs mt-1 ${subTextClass}`}>{record.error?.message || t('history.pendingHint')}</p>
                         <button
@@ -369,21 +444,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                     return (
                         <div 
                             key={item.id}
+                            data-list-id={item.id}
                             role="button"
                             tabIndex={0}
                             aria-pressed={isEditMode ? isSelected : undefined}
-                            onClick={() => {
+                            onClick={(event) => {
                                 if (isEditMode) {
                                     toggleSelectItem(item.id);
                                 } else {
-                                    onSelect(item);
+                                    onSelect(item, event.currentTarget, event.detail === 0);
                                 }
                             }}
                             onKeyDown={(event) => {
                                 if (event.key !== 'Enter' && event.key !== ' ') return;
                                 event.preventDefault();
                                 if (isEditMode) toggleSelectItem(item.id);
-                                else onSelect(item);
+                                else onSelect(item, event.currentTarget, true);
                             }}
                             className={`ll-pressable flex cursor-pointer gap-4 rounded-[1.4rem] border p-3.5 transition-[transform,background-color,border-color] duration-150 ${itemBgClass} ${
                                 isEditMode && isSelected 
@@ -393,7 +469,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                         >
                             {/* Checkbox (only in Edit Mode) */}
                             {isEditMode && (
-                                <div className="flex shrink-0 items-center justify-center pe-1">
+                                <div data-record-check className="flex shrink-0 items-center justify-center pe-1">
                                     <div className={`flex h-6 w-6 items-center justify-center rounded-full border-2 transition-[background-color,border-color] duration-150 ${
                                         isSelected 
                                             ? 'border-[var(--ll-accent)] bg-[var(--ll-accent)] text-[var(--ll-on-accent)]'
@@ -409,7 +485,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                             )}
 
                             {/* Thumbnail */}
-                            <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-[1.05rem] bg-[var(--ll-surface-solid)] shadow-inner">
+                            <div data-record-thumbnail className="relative h-20 w-20 shrink-0 overflow-hidden rounded-[1.05rem] bg-[var(--ll-surface-solid)] shadow-inner">
                                  {item.thumbnail ? (
                                      <img src={item.thumbnail} alt={item.title} className="h-full w-full object-cover" />
                                  ) : (
@@ -419,8 +495,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                                  )}
                             </div>
                             
-                            <div className="flex-1 min-w-0 flex flex-col justify-center py-1">
-                                <h3 className="mb-1 truncate font-serif text-xl leading-tight text-[var(--ll-text)]">{item.title}</h3>
+                            <div data-record-copy className="flex-1 min-w-0 flex flex-col justify-center py-1">
+                                <h3 data-record-title className="mb-1 truncate font-serif text-xl leading-tight text-[var(--ll-text)]">{item.title}</h3>
                                 <p className={`text-sm mb-2 font-medium line-clamp-1 opacity-90 ${accentTextClass}`}>
                                     {item.mirrorInsight}
                                 </p>
@@ -440,7 +516,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
         {/* Bulk Delete Sticky Bar at Bottom */}
         <div
             aria-hidden={!isEditMode}
-            inert={!isEditMode}
+            inert={!isEditMode || showRecap}
             className={`absolute inset-x-0 bottom-0 z-20 flex items-center justify-between border-t p-4 backdrop-blur-md transition-[opacity,transform] duration-200 [transition-timing-function:var(--ll-ease-out)] ${
                 'border-[var(--ll-border)] bg-[var(--ll-surface-strong)] text-[var(--ll-text)]'
             } ${isEditMode ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-full opacity-0'}`}
@@ -470,12 +546,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
         {showRecap && (
             // CRITICAL FIX: Use simple fixed overlay with overflow-y-auto. 
             // Avoid complex flex-centering on the scroll container itself.
-            <div className="ll-modal-backdrop-enter fixed inset-0 z-50 overflow-y-auto bg-black/95 backdrop-blur-xl">
+            <div ref={recapModal} role="dialog" aria-modal="true" aria-label={t('history.recapButton')}
+              onKeyDown={event => dialogKeys(event, () => closeRecap(true))}
+              className="ll-modal-backdrop-enter fixed inset-0 z-50 overflow-y-auto bg-black/95 backdrop-blur-xl">
                  
                  {/* Close Button - Fixed relative to viewport so it is always accessible */}
                  <button 
                     aria-label={t('aria.close')}
-                    onClick={() => setShowRecap(false)}
+                    onClick={event => closeRecap(event.detail === 0)}
                     className="ll-pressable fixed end-6 top-6 z-[60] flex h-11 w-11 items-center justify-center rounded-2xl border border-white/10 bg-white/10 text-white backdrop-blur-md transition-[transform,background-color] duration-150 hover:bg-white/20"
                  >
                     <IconChevronDown className="w-6 h-6" />
@@ -486,8 +564,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                      
                      {/* Loading State */}
                      {isGenerating && (
-                         <div className="flex flex-col items-center justify-center gap-8">
-                             <div className="relative flex h-24 w-24 items-center justify-center rounded-full border border-[var(--ll-border)] bg-[var(--ll-surface)]">
+                         <div role="status" className="flex flex-col items-center justify-center gap-8">
+                             <div data-recap-ring data-recap-journal className="relative flex h-24 w-24 items-center justify-center rounded-full border border-[var(--ll-border)] bg-[var(--ll-surface)]">
                                   <div className="absolute inset-2 animate-[spin_1.1s_linear_infinite] rounded-full border border-transparent border-t-[var(--ll-accent)]" />
                                   <IconJournal className="h-6 w-6 text-[var(--ll-accent)]" />
                              </div>
@@ -511,7 +589,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                                      <ResonanceFractal score={recapData.score} isDark={isDark} />
                                  </div>
                                  
-                                  <h2 className="mb-2 bg-clip-text font-serif text-2xl italic tracking-wide text-transparent" style={{ backgroundImage: 'linear-gradient(90deg, var(--ll-accent), var(--ll-text), var(--ll-accent))' }}>
+                                  <h2 tabIndex={-1} className="outline-none mb-2 bg-clip-text font-serif text-2xl italic tracking-wide text-transparent" style={{ backgroundImage: 'linear-gradient(90deg, var(--ll-accent), var(--ll-text), var(--ll-accent))' }}>
                                      "{recapData.archetype}"
                                  </h2>
                                  

@@ -160,6 +160,83 @@ button,
   transform-origin: center;
 }
 
+
+/* The snapshots float above the real controls, which stay interactive at their new locations. */
+:root[data-ll-scene]::view-transition { pointer-events: none; }
+:root[data-ll-scene]::view-transition-group(*) {
+  animation-duration: var(--ll-scene-time);
+  animation-timing-function: var(--ll-ease-drawer);
+}
+:root[data-ll-scene]::view-transition-old(*),
+:root[data-ll-scene]::view-transition-new(*) {
+  animation-duration: var(--ll-scene-time);
+  mix-blend-mode: normal;
+}
+:root[data-ll-scene="list"]::view-transition-group(*) { animation-timing-function: var(--ll-ease-in-out); }
+:root[data-ll-scene="camera"]::view-transition-group(*) { animation-timing-function: var(--ll-ease-out); }
+:root[data-ll-scene="camera"] [data-home-layer],
+:root[data-ll-scene="record"] [data-camera-layer] { transition: none; }
+:root[data-ll-scene="recap"] :is(.ll-modal-backdrop-enter, .ll-modal-enter),
+:root[data-ll-scene="record"] .ll-panel-enter { animation: none; }
+
+@keyframes ll-leave-early { 0% { opacity: 1; } 33%, 100% { opacity: 0; } }
+@keyframes ll-arrive-late { 0%, 48% { opacity: 0; } 100% { opacity: 1; } }
+
+:root[data-ll-scene]::view-transition-old(*):only-child { animation-name: ll-leave-early; }
+:root[data-ll-scene]::view-transition-new(*):only-child { animation-name: ll-arrive-late; }
+:root[data-ll-scene]::view-transition-image-pair(ll-lens) { --ll-corner-a: var(--ll-lens-from); --ll-corner-b: var(--ll-lens-to); }
+:root[data-ll-scene]::view-transition-image-pair(ll-ring) { --ll-corner-a: var(--ll-ring-from); --ll-corner-b: var(--ll-ring-to); }
+:root[data-ll-scene]::view-transition-image-pair(ll-photo) { --ll-corner-a: var(--ll-photo-from); --ll-corner-b: var(--ll-photo-to); }
+:root[data-ll-scene]::view-transition-image-pair(ll-sheet) {
+  --ll-corner-a: var(--ll-sheet-from);
+  --ll-corner-b: var(--ll-sheet-to);
+  background-color: var(--ll-surface-solid);
+}
+:root[data-ll-scene]::view-transition-image-pair(ll-lens),
+:root[data-ll-scene]::view-transition-image-pair(ll-ring),
+:root[data-ll-scene]::view-transition-image-pair(ll-sheet),
+:root[data-ll-scene]::view-transition-image-pair(ll-photo) {
+  overflow: clip;
+  animation: ll-shared-corners var(--ll-scene-time) var(--ll-ease-drawer) both;
+}
+@keyframes ll-shared-corners {
+  from { border-radius: var(--ll-corner-a, 0px); }
+  to { border-radius: var(--ll-corner-b, 0px); }
+}
+:root[data-ll-scene="record"]::view-transition-old(ll-sheet) { animation-name: ll-leave-early; }
+:root[data-ll-scene="record"]::view-transition-new(ll-sheet) {
+  animation-name: ll-arrive-late;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+:root[data-ll-scene]::view-transition-old(ll-photo),
+:root[data-ll-scene]::view-transition-new(ll-photo) { height: 100%; width: 100%; object-fit: cover; }
+:root[data-ll-scene="record"]::view-transition-group(ll-photo) { z-index: 1; }
+:root[data-ll-scene="record"]::view-transition-group(ll-sheet) { z-index: 2; }
+:root[data-ll-scene="record"]::view-transition-group(ll-title),
+:root[data-ll-scene="record"]::view-transition-group(ll-toggle),
+:root[data-ll-scene="record"]::view-transition-group(ll-reset) { z-index: 3; }
+:root[data-ll-scene="record"]::view-transition-group(ll-title) {
+  animation-name: ll-title-travel;
+  transform-origin: 0 0;
+  overflow: clip;
+}
+@keyframes ll-title-travel {
+  from { transform: var(--ll-title-from); clip-path: var(--ll-title-clip); }
+  to { transform: var(--ll-title-to); clip-path: inset(0); }
+}
+:root[data-ll-scene="record"]::view-transition-old(ll-title) { display: none; }
+:root[data-ll-scene="record"]::view-transition-new(ll-title) { animation: none; }
+
+/* A preference set inside the app and the OS preference share the same root-only dissolve. */
+:root[data-ll-quiet]::view-transition-old(root) { animation: ll-quiet-out 140ms linear both; }
+:root[data-ll-quiet]::view-transition-new(root) { animation: ll-opacity-enter 140ms linear both; mix-blend-mode: plus-lighter; }
+@keyframes ll-quiet-out { to { opacity: 0; } }
+
+[aria-controls="lorelens-result-sheet"] > .ll-icon-button { transition-property: background-color, border-color; }
+
 .leaflet-container {
   font-family: var(--font-sans);
   background: #11110f;

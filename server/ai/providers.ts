@@ -131,9 +131,11 @@ Return only one JSON object in ${LANGUAGE_NAMES[language]} with these keys: titl
 }
 
 function recapPrompt(input: RecapInput): string {
+  const observations = JSON.stringify(input.records, (key, value) =>
+    key === 'thumbnail' || key === 'image' ? undefined : value);
   return `You are LoreLens, summarizing a traveler's observations without inventing facts. Write in ${LANGUAGE_NAMES[input.language]}.
 Return only JSON with journal, score (0-100 based on the supplied evidence), mood, tags (1-8), philosophicalTake, and archetype.
-Observations: ${JSON.stringify(input.records).slice(0, 24_000)}`;
+Observations: ${observations.slice(0, 24_000)}`;
 }
 
 function mapCoordinates(mapUri: string): { lat: number; lng: number } | undefined {

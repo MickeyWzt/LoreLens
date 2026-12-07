@@ -8,7 +8,7 @@ import { backgroundQueriesForLocation, trackBackgroundDownload } from '../servic
 import { triggerHaptic } from '../utils';
 
 interface HomeViewProps {
-  onScanStart: () => void;
+  onScanStart: (keyboard: boolean) => void;
   onOpenHistory: () => void;
   onOpenSettings: () => void;
 }
@@ -148,10 +148,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
             <button
               type="button"
-              onClick={() => { triggerHaptic(); onScanStart(); }}
+              data-home-scan
+              onClick={(event) => { triggerHaptic(); onScanStart(event.detail === 0); }}
               className="ll-primary-action ll-photo-primary-action flex w-full items-center justify-between rounded-[1.2rem] py-2.5 pe-4 ps-2.5"
             >
-              <span className="flex h-11 w-11 items-center justify-center rounded-[0.9rem] bg-[var(--ll-accent)] text-[var(--ll-on-accent)]">
+              <span data-home-lens className="flex h-11 w-11 items-center justify-center rounded-[0.9rem] bg-[var(--ll-accent)] text-[var(--ll-on-accent)]">
                 <IconCamera className="h-5 w-5" />
               </span>
               <span className="text-[15px] font-bold tracking-[-0.01em]">{t('home.scan')}</span>

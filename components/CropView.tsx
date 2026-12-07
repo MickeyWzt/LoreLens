@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cropToPixels, DEFAULT_CROP, updateCrop, type CropHandle } from '../domain/crop';
 
+import type { PhotoOrigin } from '../utils/viewMotion';
+
 interface CropViewProps {
   imageSrc: string;
-  onConfirm: (croppedImage: string) => void;
+  onConfirm: (croppedImage: string, origin?: PhotoOrigin) => void;
   onCancel: () => void;
 }
 
@@ -21,6 +23,7 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
   const [imageRect, setImageRect] = useState<RenderedImageRect>();
   const containerRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
+  const selectionRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ handle: CropHandle; x: number; y: number }>();
 
   const measure = () => {
@@ -63,7 +66,20 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
 
   const stopDrag = () => { drag.current = undefined; };
 
-  const performCrop = () => {
+  const useFullImage = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const image = imageRef.current;
+    const container = containerRef.current;
+    if (!imageRect || !container || !image?.naturalHeight) return onConfirm(imageSrc);
+    const bounds = container.getBoundingClientRect();
+    onConfirm(imageSrc, {
+      box: new DOMRect(bounds.left + imageRect.left, bounds.top + imageRect.top, imageRect.width, imageRect.height),
+      aspect: image.naturalWidth / image.naturalHeight,
+      keyboard: event.detail === 0,
+      backdrop: event.currentTarget.closest('section')?.cloneNode(true) as HTMLElement | undefined,
+    });
+  };
+
+  const performCrop = (event: React.MouseEvent<HTMLButtonElement>) => {
     const image = imageRef.current;
     if (!image) return;
     const pixels = cropToPixels(crop, image.naturalWidth, image.naturalHeight);
@@ -83,7 +99,11 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
       pixels.width,
       pixels.height,
     );
-    onConfirm(canvas.toDataURL('image/jpeg', 0.88));
+    const box = selectionRef.current?.getBoundingClientRect();
+    onConfirm(canvas.toDataURL('image/jpeg', 0.88), box && {
+      box, aspect: pixels.width / pixels.height, keyboard: event.detail === 0,
+      backdrop: event.currentTarget.closest('section')?.cloneNode(true) as HTMLElement | undefined,
+    });
   };
 
   const handles: Array<{ handle: CropHandle; className: string }> = [
@@ -100,7 +120,7 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
           {t('crop.retake')}
         </button>
         <h2 className="font-mono text-[10px] font-medium uppercase tracking-[0.2em]">{t('crop.title')}</h2>
-        <button type="button" onClick={() => onConfirm(imageSrc)} className="ll-icon-button ll-pressable rounded-xl px-4 py-2.5 text-sm font-semibold">
+        <button type="button" onClick={useFullImage} className="ll-icon-button ll-pressable rounded-xl px-4 py-2.5 text-sm font-semibold">
           {t('crop.useFullImage')}
         </button>
       </header>
@@ -131,7 +151,7 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
               style={{ left: `${crop.x}%`, top: `${crop.y}%`, width: `${crop.width}%`, height: `${crop.height}%` }}
               onPointerDown={(event) => startDrag(event, 'move')}
             >
-              <div className="pointer-events-none absolute inset-0 overflow-hidden">
+              <div ref={selectionRef} className="pointer-events-none absolute inset-0 overflow-hidden">
                 <img
                   src={imageSrc}
                   alt=""

@@ -4,7 +4,7 @@ import type { AppLanguage } from '../types';
 import type { TtsConfig } from './tts/service';
 
 export type VisionProviderName = 'qwen' | 'gemini';
-export type TextProviderName = 'deepseek' | 'gemini';
+export type TextProviderName = 'qwen' | 'deepseek' | 'gemini';
 
 export interface ProviderConfig<TProvider extends string = string> {
   provider: TProvider;
@@ -46,9 +46,19 @@ const visionProvider = (value: string | undefined): VisionProviderName => (
   value?.toLowerCase() === 'gemini' ? 'gemini' : 'qwen'
 );
 
-const textProvider = (value: string | undefined): TextProviderName => (
-  value?.toLowerCase() === 'gemini' ? 'gemini' : 'deepseek'
-);
+function textProvider(value: string | undefined): TextProviderName {
+  const name = value?.toLowerCase();
+  return name === 'qwen' || name === 'gemini' ? name : 'deepseek';
+}
+
+function qwenConfig(env: NodeJS.ProcessEnv, model?: string): ProviderConfig<'qwen'> {
+  return {
+    provider: 'qwen',
+    apiKey: env.QWEN_API_KEY || env.DASHSCOPE_API_KEY,
+    model: model || 'qwen3.8-flash',
+    baseUrl: env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  };
+}
 
 function visionConfig(provider: VisionProviderName, env: NodeJS.ProcessEnv) {
   if (provider === 'gemini') {
@@ -58,15 +68,11 @@ function visionConfig(provider: VisionProviderName, env: NodeJS.ProcessEnv) {
       model: env.GEMINI_VISION_MODEL || 'gemini-2.5-flash',
     };
   }
-  return {
-    provider,
-    apiKey: env.QWEN_API_KEY || env.DASHSCOPE_API_KEY,
-    model: env.QWEN_VISION_MODEL || 'qwen3.8-flash',
-    baseUrl: env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  };
+  return qwenConfig(env, env.QWEN_VISION_MODEL);
 }
 
 function textConfig(provider: TextProviderName, env: NodeJS.ProcessEnv) {
+  if (provider === 'qwen') return qwenConfig(env, env.QWEN_TEXT_MODEL);
   if (provider === 'gemini') {
     return {
       provider,
@@ -92,7 +98,7 @@ export function loadEnvironment(cwd = process.cwd()): void {
 
 export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const selectedVision = visionProvider(env.VISION_PROVIDER);
-  const selectedText = textProvider(env.TEXT_PROVIDER);
+  const selectedText = textProvider(env.TEXT_PROVIDER || (env.DEEPSEEK_API_KEY ? 'deepseek' : 'qwen'));
   const vision = visionConfig(selectedVision, env);
   const text = textConfig(selectedText, env);
   const requestedVisionFallback = env.VISION_FALLBACK_PROVIDER
