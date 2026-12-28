@@ -53,12 +53,16 @@ describe('location bootstrap', () => {
     Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { getCurrentPosition } });
     let finish!: (response: Response) => void;
     const reverse = new Promise<Response>(resolve => { finish = resolve; });
-    vi.stubGlobal('fetch', vi.fn(() => reverse));
+    // The app also initializes translations. Give each unrelated request an independent body.
+    const fetcher = vi.fn((url: string) => String(url).startsWith('/api/location/reverse?')
+      ? reverse : Promise.resolve(Response.json({})));
+    vi.stubGlobal('fetch', fetcher);
     render(<I18nextProvider i18n={testI18n}><App /><LocationControl onOpenMap={() => undefined} /></I18nextProvider>);
     expect(await screen.findByText(/Allow location/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: english.location.refresh }));
     expect(await screen.findByText('39.882, 116.407')).toBeVisible();
     expect(getCurrentPosition).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls.some(([url]) => String(url).startsWith('/api/location/reverse?'))).toBe(true);
     finish(Response.json({ data: { label: 'Temple of Heaven, Beijing', coverArea: 'Beijing' } }));
     expect(await screen.findByText('Temple of Heaven, Beijing')).toBeInTheDocument();
     expect(useAppContextStore.getState().location?.coverArea).toBe('Beijing');

@@ -5,6 +5,16 @@ async function loadServerLocation() {
 }
 
 describe('server location service', () => {
+  test('sends no extra request on an outage, distinguishes nearby cities from address evidence', async () => {
+    const { createLocationService } = await import('../server/location/service');
+    const fetchImpl = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const service = createLocationService({ fetchImpl });
+    expect(await service.reverse(39.8822, 116.4066, 'zh')).toEqual({ nearbyCity: '北京', coverArea: 'Beijing' });
+    expect(await service.reverse(48.8583, 2.2945, 'fr')).toEqual({ nearbyCity: 'Paris', coverArea: 'Paris' });
+    expect(await service.reverse(0, 0, 'en')).toEqual({});
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   test('caches reverse geocoding and returns a readable label', async () => {
     const module = await loadServerLocation();
     expect(module).not.toBeNull();

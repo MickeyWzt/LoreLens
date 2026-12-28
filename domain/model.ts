@@ -44,6 +44,7 @@ export const locationSnapshotSchema = z.object({
   lng: z.number().min(-180).max(180).optional(),
   label: z.string().trim().min(1).optional(),
   coverArea: z.string().trim().min(1).max(70).optional(),
+  nearbyCity: z.string().trim().min(1).max(150).optional(),
   accuracy: z.number().nonnegative().optional(),
   source: z.enum(['gps', 'exif', 'cache', 'ip', 'none']),
   approximate: z.boolean(),

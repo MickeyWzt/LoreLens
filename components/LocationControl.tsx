@@ -15,7 +15,8 @@ export function LocationControl({ onOpenMap }: { onOpenMap: () => void }) {
   const { location, locationStatus, locationIssue, refreshLocation } = useAppContextStore();
   const busy = locationStatus === 'loading' || locationStatus === 'labeling';
   const fix = locationEnabled && location?.lat !== undefined && location.lng !== undefined ? location : undefined;
-  const title = fix?.label || (fix ? `${fix.lat!.toFixed(3)}, ${fix.lng!.toFixed(3)}`
+  const coordinates = fix && `${fix.lat!.toFixed(3)}, ${fix.lng!.toFixed(3)}`;
+  const title = fix?.label || fix?.nearbyCity || (fix ? coordinates
     : locationEnabled && busy ? t('location.locating') : t('map.title'));
   const subtitle = !locationEnabled ? 'off' : fix?.source === 'cache' ? 'cached'
     : fix ? (fix.approximate ? 'approximate' : 'precise')
@@ -26,9 +27,9 @@ export function LocationControl({ onOpenMap }: { onOpenMap: () => void }) {
       <button type="button" onClick={onOpenMap} aria-label={t('map.title')} aria-describedby="ll-location"
         className="min-w-0 flex-1 py-2.5 ps-3.5 pe-2.5 text-start">
         <span id="ll-location" className="block" aria-live="polite" aria-atomic="true">
-          <bdi className="block truncate text-[13px] font-semibold leading-tight">{title}</bdi>
+          <bdi className="block truncate text-[13px] font-semibold leading-tight">{fix?.nearbyCity && '≈ '}{title}</bdi>
           <span className="mt-1 block truncate text-[10px] text-white/80">
-            {subtitle ? t('location.' + subtitle) : t('map.title')} ↗
+            {fix?.nearbyCity && fix.source !== 'cache' ? <bdi>{coordinates}</bdi> : subtitle ? t('location.' + subtitle) : t('map.title')} ↗
           </span>
         </span>
       </button>

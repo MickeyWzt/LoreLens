@@ -190,6 +190,7 @@ export const MapView: React.FC<MapViewProps> = ({ onClose, onSelect }) => {
               {currentLocation?.lat !== undefined && currentLocation.lng !== undefined && (
                 <p className="mt-1 truncate text-xs text-[var(--ll-text)]" aria-live="polite">
                   {t(currentLocation.source === 'cache' ? 'location.cached' : currentLocation.approximate ? 'location.approximate' : 'map.currentLocation')}
+                  {currentLocation.nearbyCity && <> · ≈ <bdi>{currentLocation.nearbyCity}</bdi></>}
                   {' · '}<bdi>{currentLocation.label || `${currentLocation.lat.toFixed(3)}, ${currentLocation.lng.toFixed(3)}`}</bdi>
                 </p>
               )}

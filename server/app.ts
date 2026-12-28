@@ -265,6 +265,10 @@ export function createApiApp(dependencies: ApiDependencies) {
       return;
     }
     const result = await dependencies.location.reverse(lat, lng, language);
+    if (!result.label && !result.nearbyCity) {
+      response.status(204).end();
+      return;
+    }
     response.json({ data: result, requestId: response.locals.requestId });
   }));
 

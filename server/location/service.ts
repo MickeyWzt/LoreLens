@@ -1,6 +1,7 @@
 import { locationSnapshotSchema, type LocationSnapshot } from '../../domain/model';
 import { areaName } from '../../domain/background';
 import { ProxyAgent } from 'undici';
+import { nearbyCity } from './nearby';
 
 interface LocationServiceOptions {
   ipLocationUrl?: string;
@@ -10,7 +11,8 @@ interface LocationServiceOptions {
 }
 
 interface ReverseResult {
-  label: string;
+  label?: string;
+  nearbyCity?: string;
   coverArea?: string;
 }
 
@@ -33,6 +35,7 @@ export function createLocationService({
   const reverseCache = new Map<string, Promise<ReverseResult>>();
   const dispatcher = geocoderProxy ? new ProxyAgent(geocoderProxy) : undefined;
   let nextRequest = 0;
+  let cooldown = 0;
 
   return {
     reverse(lat: number, lng: number, language: string): Promise<ReverseResult> {
@@ -43,7 +46,7 @@ export function createLocationService({
       // The public Nominatim endpoint allows one request per second per application.
       const at = now();
       const delay = Math.max(0, nextRequest - at);
-      if (delay > 2000) return Promise.reject(Object.assign(new Error('Geocoder busy'), { status: 429 }));
+      if (delay > 2000 || at < cooldown) return Promise.resolve(nearbyCity(lat, lng, language));
       nextRequest = at + delay + 1050;
       const pending = (async () => {
         if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
@@ -84,7 +87,12 @@ export function createLocationService({
         return { label, coverArea: firstArea(municipality?.en, address.city, address.town, region, country) };
       })().catch((error) => {
         reverseCache.delete(key);
-        throw error;
+        cooldown = now() + (error?.status === 429 ? 60_000 : 15_000);
+        if (process.env.NODE_ENV !== 'test') {
+          const reason = error?.cause?.code || error?.status || error?.name;
+          console.warn(JSON.stringify({ event: 'geocoder_fallback', reason }));
+        }
+        return nearbyCity(lat, lng, language);
       });
 
       reverseCache.set(key, pending);

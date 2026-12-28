@@ -65,6 +65,8 @@ npm run dev
 
 ## 数据与定位
 
+地名服务不可用时，服务器用 [Natural Earth 1:10m 城市数据](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/) 匹配近邻城市。此时显示城市参考和设备坐标，地图上的定位点仍使用实测坐标。附近城市只供界面与封面搜索使用，不作为照片拍摄地点传给模型。没有足够近的城市时，只显示坐标。城市索引可用 `server/location/build-places.py` 重建。
+
 - 记录保存在本站的 IndexedDB 中，`lorelens_records_v2` 兼容旧记录。导出的备份可能含照片、地点和原始讲解，请妥善保管。
 - 获得浏览器许可后，首页先显示取整至小数点后三位的坐标，再向 [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) 查询地名。点击左上角位置打开地图，准星重新定位。在本地网络有需要时可单独设置 `NOMINATIM_PROXY`，只影响地名查询。地图使用 [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) 在线底图，按浏览器缓存规则加载。
 - 拍照时使用设备位置，选图时只参考照片自身的 EXIF。定位超时会再试低精度，最近 30 分钟内的缓存标为上次位置。配置 `IP_LOCATION_URL` 可启用粗略定位。明确拒绝定位时跳过缓存及 IP 查询。关闭定位可清除设备定位缓存，阻止后续识别附带坐标。

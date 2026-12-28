@@ -7,6 +7,14 @@ async function loadLocation() {
 const denied = { code: 1, message: 'denied' };
 
 describe('location fallback chain', () => {
+  test('never labels an imported photo with a nearby city', async () => {
+    const { addLocationLabel } = await import('../services/locationService');
+    const reverse = vi.fn().mockImplementation(async () => Response.json({ data: { nearbyCity: '北京', coverArea: 'Beijing' } }));
+    const fix = { lat: 39.88, lng: 116.4, capturedAt: Date.now(), approximate: false, source: 'gps' } as const;
+    expect(await addLocationLabel(fix, 'zh', reverse)).toMatchObject({ ...fix, nearbyCity: '北京' });
+    const exif = { ...fix, source: 'exif' } as const;
+    expect(await addLocationLabel(exif, 'zh', reverse)).toEqual(exif);
+  });
   test('does not bypass an explicit denial with an old position or IP lookup', async () => {
     const { resolveLocation, createMemoryStorage, LOCATION_CACHE_KEY } = await import('../services/locationService');
     const storage = createMemoryStorage();

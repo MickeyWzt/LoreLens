@@ -80,7 +80,7 @@ export async function resolveLocation({
   storage = deviceStorage(),
   fetchImpl = fetch,
   now = Date.now,
-  isOnline = typeof navigator === 'undefined' ? true : navigator.onLine,
+  isOnline = typeof navigator === 'undefined' || navigator.onLine !== false,
 }: ResolveLocationOptions = {}): Promise<DeviceLocation> {
   if (typeof window !== 'undefined' && window.isSecureContext === false) return unavailable(now, 'insecure');
   let issue: LocationIssue | undefined;
@@ -142,7 +142,7 @@ export async function addLocationLabel(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LocationSnapshot> {
   if (snapshot.lat === undefined || snapshot.lng === undefined || snapshot.label) return snapshot;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return snapshot;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return snapshot;
   try {
     const query = new URLSearchParams({
       lat: String(snapshot.lat),
@@ -152,8 +152,11 @@ export async function addLocationLabel(
     const response = await fetchImpl(`/api/location/reverse?${query}`, {
       signal: AbortSignal.timeout(8_000),
     });
-    if (!response.ok) return snapshot;
-    const payload = await response.json() as { data?: { label?: string; coverArea?: string } };
+    if (!response.ok || response.status === 204) return snapshot;
+    const payload = await response.json() as { data?: { label?: string; coverArea?: string; nearbyCity?: string } };
+    if (payload.data?.nearbyCity && snapshot.source !== 'exif') {
+      return { ...snapshot, nearbyCity: payload.data.nearbyCity, coverArea: payload.data.coverArea };
+    }
     if (!payload.data?.label) return snapshot;
     return {
       ...snapshot, label: payload.data.label,

@@ -54,7 +54,7 @@ function evidence({ location, locationLabel }: DecipherInput) {
     && location.lat !== undefined && location.lng !== undefined;
   const label = (location?.label || locationLabel)?.slice(0, 200);
   const data = location && location.source !== 'none'
-    ? { ...location, coverArea: undefined, label, weight: reliable ? 'strong' : 'weak' }
+    ? { ...location, coverArea: undefined, nearbyCity: undefined, label, weight: reliable ? 'strong' : 'weak' }
     : { label, weight: label ? 'weak' : 'none' };
   return { reliable, data };
 }
