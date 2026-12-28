@@ -39,6 +39,67 @@ describe('speech service', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  const guide = '祈年殿。\n看三层蓝瓦屋檐，像叠在一起的圆伞。' +
+    '抬头再看看匾额上的字，古人会在这里祈求五谷丰登。\n' +
+    '沿着台阶走，换个角度看看屋顶。你能数清每层檐下有几种颜色吗？';
+
+  function autoPlay() {
+    vi.stubGlobal('Audio', class {
+      onended: (() => void) | null = null;
+      pause() {}
+      load() {}
+      async play() { queueMicrotask(() => this.onended?.()); }
+    });
+  }
+
+  test('splits on sentence boundaries and keeps the original text including emoji', async () => {
+    const { speechPhrases } = await import('../services/speechService');
+    const parts = speechPhrases(guide, 'zh');
+    expect(parts[0]).toBe('祈年殿。\n看三层蓝瓦屋檐，像叠在一起的圆伞。');
+    expect(parts.join('')).toBe(guide);
+    expect(parts.every(part => Array.from(part.trim()).length <= 38)).toBe(true);
+    expect(speechPhrases('👣'.repeat(80), 'zh')[0]).toBe('👣'.repeat(26));
+  });
+
+  test('plays each phrase once and reuses the clips at a different rate', async () => {
+    autoPlay();
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_path, opts) => {
+      requests.push(JSON.parse(opts.body).text);
+      return { ok: true, blob: async () => new Blob(['audio']) };
+    }));
+    const { speakText, speechPhrases } = await import('../services/speechService');
+    await speakText(guide, 'zh');
+    await speakText(guide, 'zh', { rate: 1.1 });
+    expect(requests).toEqual(speechPhrases(guide, 'zh').map(s => s.trim()));
+    expect(browserSpeak).not.toHaveBeenCalled();
+  });
+
+  test('when a later clip fails, device speech skips completed phrases', async () => {
+    autoPlay();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['clip']) })
+      .mockResolvedValue({ ok: false }));
+    const { speakText, speechPhrases } = await import('../services/speechService');
+    await speakText(guide, 'zh');
+    expect(browserSpeak).toHaveBeenCalledOnce();
+    expect(browserSpeak.mock.calls[0][0].text).toBe(speechPhrases(guide, 'zh').slice(1).join(''));
+  });
+
+  test('stop cancels the entire bounded queue before another phrase plays', async () => {
+    const signals: AbortSignal[] = [];
+    vi.stubGlobal('fetch', vi.fn((_url, opts) => new Promise((_resolve, reject) => {
+      signals.push(opts.signal);
+      opts.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')));
+    })));
+    const { speakText, cancelSpeech } = await import('../services/speechService');
+    const pending = speakText(guide, 'zh');
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    cancelSpeech();
+    await pending;
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    expect(browserSpeak).not.toHaveBeenCalled();
+  });
+
   test('plays MiMo audio for English without invoking browser TTS', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,

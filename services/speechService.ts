@@ -20,7 +20,7 @@ export interface SpeechOptions {
   onStart?: (source: 'device' | 'cloud') => void;
 }
 let generation = 0;
-let replay: { key: string; blob: Blob } | undefined;
+let replay: { key: string; clips: Blob[] } | undefined;
 export function clearSpeechCache() { replay = undefined; }
 
 let activeAudio: HTMLAudioElement | null = null;
@@ -117,39 +117,41 @@ function speakWithBrowser(text: string, language: AppLanguage, options: SpeechOp
   });
 }
 
-async function speakWithCloud(text: string, language: AppLanguage, options: SpeechOptions): Promise<void> {
-  const audio = new Audio();
-  activeAudio = audio;
-  audio.preload = 'auto';
-  audio.src = replaceActiveObjectUrl(createSilentWavBlob());
-  await audio.play();
-  if (activeAudio !== audio) throw new DOMException('Speech was cancelled', 'AbortError');
-  audio.pause();
-
-  const key = JSON.stringify({ text, language, voice: options.voice });
-  if (!replay || replay.key !== key) {
-    const controller = new AbortController();
-    activeRequest = controller;
-    const response = await fetch('/api/tts/speech', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: key, signal: controller.signal,
-    });
-    if (!response.ok) throw new Error('Cloud speech unavailable');
-    const blob = await response.blob();
-    if (!blob.size) throw new Error('Empty audio');
-    if (activeAudio !== audio) throw new DOMException('Speech was cancelled', 'AbortError');
-    activeRequest = null;
-    replay = { key, blob };
+// Keep the first phrase short. Prefer a complete sentence, then a clause or
+// word boundary. Keep separators so device fallback can resume losslessly.
+export function speechPhrases(text: string, language: AppLanguage): string[] {
+  const compact = language === 'zh' || language === 'ja';
+  const phrases: string[] = [];
+  const chars = Array.from(text);
+  for (let from = 0; from < chars.length;) {
+    const size = compact ? (from ? 38 : 26) : (from ? 126 : 84);
+    let end = Math.min(chars.length, from + size);
+    if (end < chars.length) {
+      const floor = from + Math.floor(size * 0.38);
+      for (const separator of [/[。！？.!?؟\n]/, /[，、,;；:：\s]/]) {
+        let cut = end;
+        while (cut > floor && !separator.test(chars[cut - 1])) cut--;
+        if (cut > floor) { end = cut; break; }
+      }
+    }
+    while (end < chars.length && /[\s”’」』]/.test(chars[end])) end++;
+    phrases.push(chars.slice(from, end).join(''));
+    from = end;
   }
-  audio.src = replaceActiveObjectUrl(replay.blob);
+  return phrases;
+}
+
+function playClip(audio: HTMLAudioElement, blob: Blob, options: SpeechOptions) {
+  audio.src = replaceActiveObjectUrl(blob);
   audio.load();
   audio.playbackRate = options.rate || 1;
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     let settled = false;
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
-      releaseCloudAudio();
+      audio.onended = audio.onerror = null;
+      settleCancellation = null;
       if (error) reject(error);
       else resolve();
     };
@@ -162,16 +164,70 @@ async function speakWithCloud(text: string, language: AppLanguage, options: Spee
   });
 }
 
+async function speakWithCloud(phrases: string[], language: AppLanguage, options: SpeechOptions, task: number) {
+  const audio = new Audio();
+  activeAudio = audio;
+  audio.preload = 'auto';
+  audio.src = replaceActiveObjectUrl(createSilentWavBlob());
+  await audio.play();
+  if (task !== generation) return;
+  audio.pause();
+
+  const key = JSON.stringify({ phrases, language, voice: options.voice });
+  if (replay?.key !== key) replay = { key, clips: [] };
+  const { clips } = replay;
+  const controller = new AbortController();
+  activeRequest = controller;
+  async function prepare(index: number, text: string): Promise<Blob | null> {
+    if (clips[index]) return clips[index];
+    try {
+      const response = await fetch('/api/tts/speech', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: text.trim(), language, voice: options.voice }), signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const blob = await response.blob();
+      if (!blob.size || controller.signal.aborted) return null;
+      return clips[index] = blob;
+    } catch {
+      // A prefetched clip may fail before the current one finishes playing.
+      return null;
+    }
+  }
+
+  // Reuse the element unlocked by the user's tap. Bound MiMo to two pending
+  // clips so the second can start synthesizing before the first starts playing.
+  try {
+    const lookahead = (language === 'zh' || language === 'en') && !options.voice?.startsWith('azure:') ? 2 : 1;
+    const queue = phrases.slice(0, lookahead).map((part, index) => prepare(index, part));
+    for (let index = 0; phrases.length; index++) {
+      const clip = await queue.shift();
+      if (task !== generation) return;
+      if (!clip) throw new Error('Cloud speech unavailable');
+      if (phrases.length > lookahead) queue.push(prepare(index + lookahead, phrases[lookahead]));
+      await playClip(audio, clip, index ? { rate: options.rate } : options);
+      if (task !== generation) return;
+      phrases.shift();
+    }
+  } finally {
+    controller.abort();
+    if (task === generation) releaseCloudAudio();
+  }
+}
+
 export async function speakText(text: string, language: AppLanguage, options: SpeechOptions = {}): Promise<void> {
   cancelSpeech();
   const task = generation;
+  if (!text.trim()) return;
   if (!options.voice?.startsWith('device:') && navigator.onLine !== false && text.length <= 3000) {
+    const remaining = speechPhrases(text, language);
     try {
-      await speakWithCloud(text, language, options);
+      await speakWithCloud(remaining, language, options, task);
       return;
     } catch {
       if (task !== generation) return;
       releaseCloudAudio();
+      text = remaining.join('').trim();
     }
   }
   if (task === generation) await speakWithBrowser(text, language, options);

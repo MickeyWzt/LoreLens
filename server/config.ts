@@ -48,7 +48,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env) {
     mimoKey: env.MIMO_TTS_ENABLED === 'true' ? env.MIMO_API_KEY?.trim() : undefined,
     azure: env.AZURE_SPEECH_F0_ENABLED === 'true' && env.AZURE_SPEECH_KEY?.trim() && region && /^[a-z0-9]{2,40}$/.test(region)
       ? { key: env.AZURE_SPEECH_KEY.trim(), region } : undefined,
-    timeoutMs: integer(env.TTS_TIMEOUT_MS, 30000, 1000, 120000),
+    timeoutMs: integer(env.TTS_TIMEOUT_MS, 45000, 1000, 120000),
   };
   return {
     port: integer(env.PORT, 3000, 1, 65535),
