@@ -178,17 +178,28 @@ async function speakWithCloud(phrases: string[], language: AppLanguage, options:
   const { clips } = replay;
   const controller = new AbortController();
   activeRequest = controller;
+  const automatic = !options.voice || options.voice === 'auto';
+  let retryAvailable = true;
+  const hasDevice = () => 'SpeechSynthesisUtterance' in window && deviceVoices(language).length > 0;
   async function prepare(index: number, text: string): Promise<Blob | null> {
     if (clips[index]) return clips[index];
     try {
-      const response = await fetch('/api/tts/speech', {
+      const requestClip = () => fetch('/api/tts/speech', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ text: text.trim(), language, voice: options.voice }), signal: controller.signal,
       });
+      let response = await requestClip();
+      // A transient synthesizer timeout should not discard the rest of the
+      // guide on a device with no matching voice. Never retry quota errors.
+      if (response.status === 504 && !controller.signal.aborted && retryAvailable && !hasDevice()) {
+        retryAvailable = false;
+        response = await requestClip();
+      }
       if (!response.ok) return null;
       const blob = await response.blob();
       if (!blob.size || controller.signal.aborted) return null;
-      return clips[index] = blob;
+      clips[index] = blob;
+      return blob;
     } catch {
       // A prefetched clip may fail before the current one finishes playing.
       return null;
@@ -201,7 +212,14 @@ async function speakWithCloud(phrases: string[], language: AppLanguage, options:
     const lookahead = (language === 'zh' || language === 'en') && !options.voice?.startsWith('azure:') ? 2 : 1;
     const queue = phrases.slice(0, lookahead).map((part, index) => prepare(index, part));
     for (let index = 0; phrases.length; index++) {
-      const clip = await queue.shift();
+      // Time only the silence the listener actually encounters. Prefetch time
+      // during playback does not count. Keep explicit cloud voice selections.
+      const deadline = automatic ? window.setTimeout(() => {
+        if (task === generation && hasDevice()) controller.abort();
+      }, index === 0 ? 8000 : 3000) : undefined;
+      let clip: Blob | null | undefined;
+      try { clip = await queue.shift(); }
+      finally { window.clearTimeout(deadline); }
       if (task !== generation) return;
       if (!clip) throw new Error('Cloud speech unavailable');
       if (phrases.length > lookahead) queue.push(prepare(index + lookahead, phrases[lookahead]));

@@ -37,7 +37,46 @@ describe('speech service', () => {
     browserSpeak.mockClear();
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  test('auto mode switches to a matching device voice after eight seconds of silence', async () => {
+    vi.useFakeTimers();
+    vi.mocked(window.speechSynthesis.getVoices).mockReturnValue([{ lang: 'zh-CN', name: '自然' } as SpeechSynthesisVoice]);
+    vi.stubGlobal('fetch', vi.fn((_url, opts) => new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')));
+    })));
+    const { speakText } = await import('../services/speechService');
+    const pending = speakText(guide, 'zh');
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(browserSpeak).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(browserSpeak.mock.calls[0][0].text).toBe(guide);
+  });
+
+  test('while playing, slow clips switch to device after three seconds without repeating the lead', async () => {
+    autoPlay();
+    vi.useFakeTimers();
+    vi.mocked(window.speechSynthesis.getVoices).mockReturnValue([{ lang: 'zh-CN', name: '自然' } as SpeechSynthesisVoice]);
+    vi.stubGlobal('fetch', vi.fn((_url, opts) => new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')));
+    })).mockResolvedValueOnce({ ok: true, blob: async () => new Blob(['first']) }));
+    const { speakText, speechPhrases } = await import('../services/speechService');
+    const pending = speakText(guide, 'zh');
+    await vi.advanceTimersByTimeAsync(3000);
+    await pending;
+    expect(browserSpeak.mock.calls[0][0].text).toBe(speechPhrases(guide, 'zh').slice(1).join(''));
+  });
+
+  test.each([[504, 2], [429, 1]])('without a local voice, status %i uses at most %i requests', async (status, count) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status }));
+    const { speakText } = await import('../services/speechService');
+    await speakText('蓝瓦与金字。', 'zh');
+    expect(fetch).toHaveBeenCalledTimes(count);
+  });
 
   const guide = '祈年殿。\n看三层蓝瓦屋檐，像叠在一起的圆伞。' +
     '抬头再看看匾额上的字，古人会在这里祈求五谷丰登。\n' +
