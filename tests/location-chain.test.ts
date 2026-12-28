@@ -7,13 +7,45 @@ async function loadLocation() {
 const denied = { code: 1, message: 'denied' };
 
 describe('location fallback chain', () => {
+  test('does not bypass an explicit denial with an old position or IP lookup', async () => {
+    const { resolveLocation, createMemoryStorage, LOCATION_CACHE_KEY } = await import('../services/locationService');
+    const storage = createMemoryStorage();
+    storage.setItem(LOCATION_CACHE_KEY, JSON.stringify({ source: 'gps', lat: 1, lng: 1, approximate: false, capturedAt: Date.now() }));
+    const getCurrentPosition = vi.fn((_success, failure) => failure(denied));
+    const fetchImpl = vi.fn();
+    const result = await resolveLocation({ geolocation: { getCurrentPosition }, storage, fetchImpl });
+    expect(result).toMatchObject({ source: 'none', issue: 'denied' });
+    expect(getCurrentPosition).toHaveBeenCalledOnce();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test('rejects an old cache entry and reports a timeout', async () => {
+    const { resolveLocation, createMemoryStorage, LOCATION_CACHE_KEY } = await import('../services/locationService');
+    const storage = createMemoryStorage();
+    storage.setItem(LOCATION_CACHE_KEY, JSON.stringify({ source: 'gps', lat: 12, lng: 3, approximate: false, capturedAt: 1000 }));
+    const location = await resolveLocation({
+      storage, isOnline: false, geolocation: { getCurrentPosition: (_, fail) => fail({ code: 3 } as GeolocationPositionError) },
+    });
+    expect(location).toMatchObject({ issue: 'timeout', source: 'none' });
+  });
+
+  test('keeps a fix when storage is blocked and the place-name lookup fails', async () => {
+    const { resolveLocation, createMemoryStorage, addLocationLabel } = await import('../services/locationService');
+    const fix = await resolveLocation({
+      geolocation: { getCurrentPosition: ok => ok({ coords: { latitude: 0, longitude: 0, accuracy: 20 } } as GeolocationPosition) },
+      storage: { ...createMemoryStorage(), setItem() { throw new Error('Blocked'); } },
+    });
+    const labeled = await addLocationLabel(fix, 'en', vi.fn().mockRejectedValue(new Error('timeout')));
+    expect(labeled).toMatchObject({ source: 'gps', lat: 0, lng: 0 });
+  });
+
   test('retries with low accuracy after a high-accuracy failure', async () => {
     const module = await loadLocation();
     expect(module).not.toBeNull();
     if (!module) return;
 
     const getCurrentPosition = vi.fn()
-      .mockImplementationOnce((_success, failure) => failure(denied))
+      .mockImplementationOnce((_success, failure) => failure({ code: 3 }))
       .mockImplementationOnce((success) => success({
         coords: { latitude: 35.68, longitude: 139.76, accuracy: 1200 },
       }));
@@ -45,7 +77,7 @@ describe('location fallback chain', () => {
     }));
     const fetchImpl = vi.fn();
     const result = await module.resolveLocation({
-      geolocation: { getCurrentPosition: (_success, failure) => failure(denied) },
+      geolocation: { getCurrentPosition: (_success, failure) => failure({ code: 2 }) },
       storage,
       fetchImpl,
       now: () => 1_000,

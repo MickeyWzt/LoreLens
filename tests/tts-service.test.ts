@@ -1,156 +1,57 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
-import { createMimoTtsService, createQwenTtsService, createTtsService } from '../server/tts/service';
+import { describe, expect, test, vi } from 'vitest';
+import { createTtsService } from '../server/tts/service';
+import { cloudVoices } from '../domain/voices';
+import { appLanguageSchema } from '../domain/model';
 
-const config = {
-  apiKey: 'test-secret',
-  baseUrl: 'https://api.xiaomimimo.com/v1/',
-  model: 'mimo-v2.5-tts',
-  timeoutMs: 2_000,
-  voices: { zh: '茉莉', en: 'Mia' },
-};
+const wav = Buffer.alloc(80);
+wav.write('RIFF');
+wav.write('WAVE', 8);
+const mimo = { mimoKey: 'fixture', timeoutMs: 5000 };
+const azure = { azure: { key: 'azure', region: 'eastus' }, timeoutMs: 5000 };
+const jsonAudio = (data: string) => Response.json({ choices: [{ message: { audio: { data } } }] });
+const stub = (response: Response) => vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => response);
 
-describe('MiMo TTS service', () => {
-  afterEach(() => vi.unstubAllGlobals());
+describe('voice synthesis', () => {
+  test.each([['zh', undefined, '茉莉'], ['zh', 'mimo:白桦', '白桦'], ['en', undefined, 'Mia']] as const)(
+    'requests MiMo %s %s for just the narration', async (lang, voice, expected) => {
+      const upstream = stub(jsonAudio(wav.toString('base64')));
+      const audio = await createTtsService(mimo, upstream).synthesize('test', lang, voice);
+      expect(audio).toEqual({ audio: wav, contentType: 'audio/wav' });
+      const [url, init] = upstream.mock.calls[0];
+      expect(url).toBe('https://api.xiaomimimo.com/v1/chat/completions');
+      expect(init).toMatchObject({ method: 'POST', redirect: 'error', headers: { 'api-key': 'fixture' } });
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        model: 'mimo-v2.5-tts', stream: false, audio: { format: 'wav', voice: expected },
+        messages: [{ role: 'user', content: expect.any(String) }, { role: 'assistant', content: 'test' }],
+      });
+    },
+  );
 
-  test('calls the V2.5 API without exposing the key in the request body', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      choices: [{ message: { audio: { data: Buffer.from('RIFF-test').toString('base64') } } }],
-    }), { status: 200, headers: { 'content-type': 'application/json' } }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const result = await createMimoTtsService(config).synthesize('欢迎来到故宫。', 'zh');
-
-    expect(result.audio.toString()).toBe('RIFF-test');
-    expect(result.contentType).toBe('audio/wav');
-    const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://api.xiaomimimo.com/v1/chat/completions');
-    expect(options.headers).toMatchObject({ 'api-key': 'test-secret' });
-    const body = JSON.parse(String(options.body));
-    expect(body).toMatchObject({
-      model: 'mimo-v2.5-tts',
-      audio: { format: 'wav', voice: '茉莉' },
-    });
-    expect(body.messages[1]).toEqual({ role: 'assistant', content: '欢迎来到故宫。' });
-    expect(String(options.body)).not.toContain('test-secret');
+  test.each(appLanguageSchema.options)('has two opt-in Azure voices for %s and escapes SSML', async language => {
+    const voices = cloudVoices(language, { azure: true });
+    expect(voices).toHaveLength(2);
+    const upstream = stub(new Response(new Uint8Array(wav)));
+    await createTtsService({ ...mimo, ...azure }, upstream).synthesize('A & <break/>', language, voices[1].id);
+    const [url, init] = upstream.mock.calls[0];
+    expect(url).toBe('https://eastus.tts.speech.microsoft.com/cognitiveservices/v1');
+    expect(init?.body).toContain(voices[1].name + 'Neural');
+    expect(init?.body).toContain('A &amp; &lt;break/&gt;');
+    expect(init?.headers).toMatchObject({ 'Ocp-Apim-Subscription-Key': 'azure' });
   });
 
-  test('rejects languages without an official built-in voice before making a request', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-
-    await expect(createMimoTtsService(config).synthesize('Bonjour', 'fr')).rejects.toMatchObject({
-      status: 422,
-      code: 'TTS_LANGUAGE_UNSUPPORTED',
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
+  test.each([['zh', 'mimo:Mia'], ['it', undefined], ['en', 'azure:Jenny'], ['en', 'mimo:<custom>']] as const)(
+    'rejects unavailable or mismatched voices %s %s locally', async (language, voice) => {
+      const upstream = vi.fn();
+      await expect(createTtsService(mimo, upstream).synthesize('test', language, voice)).rejects.toMatchObject({ status: 422 });
+      expect(upstream).not.toHaveBeenCalled();
+    },
+  );
+  test.each(['not-base64!', 'YWJj', Buffer.alloc(80).toString('base64')])('rejects corrupt audio', async data => {
+    await expect(createTtsService(mimo, stub(jsonAudio(data))).synthesize('test', 'zh')).rejects.toMatchObject({ code: 'INVALID_TTS_RESPONSE' });
   });
-
-  test('rejects malformed upstream audio instead of forwarding it', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      choices: [{ message: { audio: { data: 'not base64!' } } }],
-    }), { status: 200 })));
-
-    await expect(createMimoTtsService(config).synthesize('Hello', 'en')).rejects.toMatchObject({
-      status: 502,
-      code: 'INVALID_TTS_RESPONSE',
-    });
-  });
-});
-
-describe('Qwen TTS service', () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  const qwenConfig = {
-    apiKey: 'qwen-secret',
-    baseUrl: 'https://dashscope.aliyuncs.com/api/v1/',
-    model: 'qwen3-tts-flash',
-    timeoutMs: 2_000,
-    voice: 'Cherry',
-  };
-
-  test('maps a supported language and decodes inline audio', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      output: { audio: { data: Buffer.from('RIFF-qwen').toString('base64'), url: '' } },
-    }), { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const result = await createQwenTtsService(qwenConfig).synthesize('Bienvenue.', 'fr');
-
-    expect(result.audio.toString()).toBe('RIFF-qwen');
-    const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation');
-    const body = JSON.parse(String(options.body));
-    expect(body).toMatchObject({
-      model: 'qwen3-tts-flash',
-      input: { text: 'Bienvenue.', voice: 'Cherry', language_type: 'French' },
-    });
-    expect(String(options.body)).not.toContain('qwen-secret');
-  });
-
-  test('maps every official non-Xiaomi app language to Qwen', async () => {
-    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({
-      output: { audio: { data: Buffer.from('RIFF-qwen').toString('base64') } },
-    }), { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
-    const service = createQwenTtsService(qwenConfig);
-    const cases = [
-      ['ja', 'Japanese'],
-      ['ko', 'Korean'],
-      ['es', 'Spanish'],
-      ['fr', 'French'],
-      ['de', 'German'],
-      ['it', 'Italian'],
-      ['pt', 'Portuguese'],
-      ['ru', 'Russian'],
-    ] as const;
-
-    for (const [language] of cases) {
-      await service.synthesize('LoreLens', language);
-    }
-
-    expect(fetchMock).toHaveBeenCalledTimes(cases.length);
-    const sentLanguages = fetchMock.mock.calls.map(([, options]) => (
-      JSON.parse(String((options as RequestInit).body)).input.language_type
-    ));
-    expect(sentLanguages).toEqual(cases.map(([, languageType]) => languageType));
-  });
-
-  test('downloads only trusted Aliyun audio URLs', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        output: { audio: { data: '', url: 'http://dashscope-result.oss-cn-beijing.aliyuncs.com/audio.wav' } },
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(Buffer.from('RIFF-url'), { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const result = await createQwenTtsService(qwenConfig).synthesize('Hola.', 'es');
-
-    expect(result.audio.toString()).toBe('RIFF-url');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[1][0]).toBe('https://dashscope-result.oss-cn-beijing.aliyuncs.com/audio.wav');
-  });
-
-  test('routes Chinese and English to MiMo and the other official languages to Qwen', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        choices: [{ message: { audio: { data: Buffer.from('RIFF-mimo').toString('base64') } } }],
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        output: { audio: { data: Buffer.from('RIFF-qwen').toString('base64') } },
-      }), { status: 200 }));
-    vi.stubGlobal('fetch', fetchMock);
-    const service = createTtsService({ mimo: config, qwen: qwenConfig });
-
-    expect((await service.synthesize('你好', 'zh')).audio.toString()).toBe('RIFF-mimo');
-    expect((await service.synthesize('こんにちは', 'ja')).audio.toString()).toBe('RIFF-qwen');
-  });
-
-  test('rejects Arabic so the client can use its device voice', async () => {
-    vi.stubGlobal('fetch', vi.fn());
-    await expect(createQwenTtsService(qwenConfig).synthesize('مرحبًا', 'ar')).rejects.toMatchObject({
-      status: 422,
-      code: 'TTS_LANGUAGE_UNSUPPORTED',
-    });
-    expect(fetch).not.toHaveBeenCalled();
+  test('does not spend another provider’s quota on failure', async () => {
+    const upstream = stub(new Response('', { status: 429 }));
+    await expect(createTtsService({ ...mimo, ...azure }, upstream).synthesize('test', 'en')).rejects.toMatchObject({ status: 429 });
+    expect(upstream).toHaveBeenCalledOnce();
   });
 });

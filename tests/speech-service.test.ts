@@ -58,6 +58,8 @@ describe('speech service', () => {
     await speakText('Welcome to the old city.', 'en');
 
     expect(fetch).toHaveBeenCalledWith('/api/tts/speech', expect.objectContaining({ method: 'POST' }));
+    await speakText('Welcome to the old city.', 'en', { rate: 1.2 });
+    expect(fetch).toHaveBeenCalledOnce();
     expect(browserSpeak).not.toHaveBeenCalled();
   });
 
@@ -98,17 +100,17 @@ describe('speech service', () => {
     expect(browserSpeak).not.toHaveBeenCalled();
   });
 
-  test('uses browser TTS directly for languages outside the configured cloud providers', async () => {
+  test('uses browser TTS directly when selected explicitly', async () => {
     vi.stubGlobal('fetch', vi.fn());
     const { speakText } = await import('../services/speechService');
 
-    await speakText('مرحبًا بكم في المدينة القديمة.', 'ar');
+    await speakText('مرحبًا بكم في المدينة القديمة.', 'ar', { voice: 'device:auto' });
 
     expect(fetch).not.toHaveBeenCalled();
     expect(browserSpeak).toHaveBeenCalledOnce();
   });
 
-  test('uses cloud TTS for newly added official Qwen languages', async () => {
+  test('tries cloud TTS for German before device playback', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503 }));
     const { speakText } = await import('../services/speechService');
 
@@ -116,6 +118,18 @@ describe('speech service', () => {
 
     expect(fetch).toHaveBeenCalledOnce();
     expect(browserSpeak).toHaveBeenCalledOnce();
+  });
+
+  test('cancelling a pending cloud request also prevents late device speech', async () => {
+    vi.stubGlobal('fetch', vi.fn((_url, request) => new Promise((_resolve, reject) => {
+      request.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')));
+    })));
+    const { speakText, cancelSpeech } = await import('../services/speechService');
+    const playback = speakText('An old city', 'en');
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    cancelSpeech();
+    await playback;
+    expect(browserSpeak).not.toHaveBeenCalled();
   });
 
   test('falls back to browser TTS when the cloud request fails', async () => {

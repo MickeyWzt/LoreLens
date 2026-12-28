@@ -1,22 +1,27 @@
 import type { AppLanguage } from '../types';
 
-const SPEECH_LANGUAGE: Record<AppLanguage, string> = {
-  en: 'en-US',
-  zh: 'zh-CN',
-  ja: 'ja-JP',
-  ko: 'ko-KR',
-  es: 'es-ES',
-  fr: 'fr-FR',
-  de: 'de-DE',
-  it: 'it-IT',
-  pt: 'pt-BR',
-  ru: 'ru-RU',
-  ar: 'ar-SA',
-};
+import { locales } from '../domain/voices';
 
-const CLOUD_TTS_LANGUAGES = new Set<AppLanguage>([
-  'zh', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'it', 'pt', 'ru',
-]);
+export function deviceVoices(language: AppLanguage) {
+  const locale = locales[language].toLowerCase();
+  const rank = (v: SpeechSynthesisVoice) => (
+    (v.lang.toLowerCase().replace('_', '-') === locale ? 20 : 0)
+    + (/natural|neural|premium|enhanced|晓晓|云希|自然/i.test(v.name) ? 10 : 0)
+    + (v.default ? 1 : 0)
+  );
+  return (window.speechSynthesis?.getVoices() || [])
+    .filter(v => v.lang.toLowerCase().split(/[-_]/)[0] === language)
+    .sort((a, b) => rank(b) - rank(a));
+}
+
+export interface SpeechOptions {
+  voice?: string;
+  rate?: number;
+  onStart?: (source: 'device' | 'cloud') => void;
+}
+let generation = 0;
+let replay: { key: string; blob: Blob } | undefined;
+export function clearSpeechCache() { replay = undefined; }
 
 let activeAudio: HTMLAudioElement | null = null;
 let activeRequest: AbortController | null = null;
@@ -68,6 +73,7 @@ function releaseCloudAudio(): void {
 }
 
 export function cancelSpeech(): void {
+  generation++;
   const finishCancellation = settleCancellation;
   settleCancellation = null;
   activeRequest?.abort();
@@ -82,18 +88,18 @@ export function cancelSpeech(): void {
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 }
 
-function speakWithBrowser(text: string, language: AppLanguage): Promise<void> {
+function speakWithBrowser(text: string, language: AppLanguage, options: SpeechOptions): Promise<void> {
   if (!('speechSynthesis' in window) || !('SpeechSynthesisUtterance' in window)) {
     return Promise.reject(new Error('Speech synthesis is unavailable'));
   }
 
   const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = SPEECH_LANGUAGE[language];
-  const languagePrefix = utterance.lang.split('-')[0].toLowerCase();
-  const voice = window.speechSynthesis.getVoices().find((candidate) => (
-    candidate.lang.toLowerCase().startsWith(languagePrefix)
-  ));
+  utterance.lang = locales[language];
+  const voices = deviceVoices(language).filter(v => navigator.onLine !== false || v.localService);
+  const voice = voices.find(v => 'device:' + v.voiceURI === options.voice) || voices[0];
   if (voice) utterance.voice = voice;
+  utterance.rate = options.rate || 1;
+  options.onStart?.('device');
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -111,7 +117,7 @@ function speakWithBrowser(text: string, language: AppLanguage): Promise<void> {
   });
 }
 
-async function speakWithCloud(text: string, language: AppLanguage): Promise<void> {
+async function speakWithCloud(text: string, language: AppLanguage, options: SpeechOptions): Promise<void> {
   const audio = new Audio();
   activeAudio = audio;
   audio.preload = 'auto';
@@ -120,23 +126,24 @@ async function speakWithCloud(text: string, language: AppLanguage): Promise<void
   if (activeAudio !== audio) throw new DOMException('Speech was cancelled', 'AbortError');
   audio.pause();
 
-  const controller = new AbortController();
-  activeRequest = controller;
-  const response = await fetch('/api/tts/speech', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text, language }),
-    signal: controller.signal,
-  });
-  activeRequest = null;
-  if (!response.ok) throw new Error(`Cloud read aloud failed (${response.status})`);
-
-  const audioBlob = await response.blob();
-  if (!audioBlob.size) throw new Error('Cloud read aloud returned empty audio');
-  if (activeAudio !== audio) throw new DOMException('Speech was cancelled', 'AbortError');
-  audio.src = replaceActiveObjectUrl(audioBlob);
+  const key = JSON.stringify({ text, language, voice: options.voice });
+  if (!replay || replay.key !== key) {
+    const controller = new AbortController();
+    activeRequest = controller;
+    const response = await fetch('/api/tts/speech', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: key, signal: controller.signal,
+    });
+    if (!response.ok) throw new Error('Cloud speech unavailable');
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('Empty audio');
+    if (activeAudio !== audio) throw new DOMException('Speech was cancelled', 'AbortError');
+    activeRequest = null;
+    replay = { key, blob };
+  }
+  audio.src = replaceActiveObjectUrl(replay.blob);
   audio.load();
-
+  audio.playbackRate = options.rate || 1;
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     const finish = (error?: Error) => {
@@ -149,22 +156,23 @@ async function speakWithCloud(text: string, language: AppLanguage): Promise<void
     settleCancellation = () => finish();
     audio.onended = () => finish();
     audio.onerror = () => finish(new Error('Cloud audio playback failed'));
-    void audio.play().catch((error: unknown) => {
+    void audio.play().then(() => { if (activeAudio === audio) options.onStart?.('cloud'); }).catch((error: unknown) => {
       finish(error instanceof Error ? error : new Error('Cloud audio playback failed'));
     });
   });
 }
 
-export async function speakText(text: string, language: AppLanguage): Promise<void> {
+export async function speakText(text: string, language: AppLanguage, options: SpeechOptions = {}): Promise<void> {
   cancelSpeech();
-  if (CLOUD_TTS_LANGUAGES.has(language) && navigator.onLine !== false) {
+  const task = generation;
+  if (!options.voice?.startsWith('device:') && navigator.onLine !== false && text.length <= 3000) {
     try {
-      await speakWithCloud(text, language);
+      await speakWithCloud(text, language, options);
       return;
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+    } catch {
+      if (task !== generation) return;
       releaseCloudAudio();
     }
   }
-  await speakWithBrowser(text, language);
+  if (task === generation) await speakWithBrowser(text, language, options);
 }

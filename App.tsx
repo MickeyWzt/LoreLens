@@ -12,6 +12,8 @@ import { resolvePhotoLocation } from './services/photoLocationService';
 import i18n from './i18n';
 import { localizeApiError } from './services/errorMessages';
 import { ResultDrawer } from './components/ResultDrawer';
+import { guide, readGuide } from './components/Guide';
+import type { ScanMode } from './domain/model';
 import { HomeView } from './components/HomeView';
 import { CropView } from './components/CropView';
 import { IconCamera, IconHistory, IconSettings, IconSparkles, IconMap, IconChevronUp, IconPhoto } from './components/Icons';
@@ -36,6 +38,9 @@ const App: React.FC = () => {
   // State
   const [viewState, setViewState] = useState<ViewState>(ViewState.CAMERA);
   const [scan, dispatchScan] = useReducer(scanReducer, initialScanState);
+  const [mode, setMode] = useState<ScanMode>('standard');
+  const [example, setExample] = useState<number | null>(null);
+  const [returnView, setReturnView] = useState<ViewState>(ViewState.CAMERA);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const isHomeOpen = scan.stage === 'home';
   const isAnalyzing = scan.stage === 'analyzing';
@@ -56,6 +61,7 @@ const App: React.FC = () => {
   const { history, records, addRecord, updateRecord, loadHistory } = useHistoryStore();
   const ensureLocation = useAppContextStore((state) => state.ensureLocation);
   const refreshLocation = useAppContextStore((state) => state.refreshLocation);
+  const clearLocation = useAppContextStore((state) => state.clearLocation);
   
   // Notification State
   const [notification, setNotification] = useState<string | null>(null);
@@ -80,11 +86,28 @@ const App: React.FC = () => {
     loadHistory();
   }, [loadHistory]);
 
-  // Location is an app-level capability: request it as soon as LoreLens opens,
-  // rather than waiting for the home screen (which may be replaced or remounted).
   useEffect(() => {
-    if (locationEnabled) void ensureLocation(language);
-  }, [ensureLocation, language, locationEnabled]);
+    if (!locationEnabled) {
+      clearLocation();
+      return;
+    }
+    void ensureLocation(language);
+    let listening = true;
+    let permission: PermissionStatus | undefined;
+    const changed = () => {
+      if (permission?.state === 'granted') void refreshLocation(language);
+      else clearLocation(permission?.state === 'denied' ? 'denied' : undefined);
+    };
+    void navigator.permissions?.query({ name: 'geolocation' }).then(status => {
+      if (!listening) return;
+      permission = status;
+      status.addEventListener('change', changed);
+    }).catch(() => { /* Geolocation works in browsers without the Permissions API. */ });
+    return () => {
+      listening = false;
+      permission?.removeEventListener('change', changed);
+    };
+  }, [ensureLocation, refreshLocation, clearLocation, language, locationEnabled]);
 
   useEffect(() => {
     if (viewState !== ViewState.CAMERA) analysisAbortRef.current?.abort();
@@ -117,7 +140,7 @@ const App: React.FC = () => {
   // Only activate camera when NOT in Home View (to save battery/heat)
   useEffect(() => {
     // Keep camera active if we haven't captured yet, or if we are not in cropping/analyzing/drawer modes
-    const shouldCameraBeActive = !isHomeOpen && viewState === ViewState.CAMERA && !capturedImage;
+    const shouldCameraBeActive = scan.stage === 'camera' && viewState === ViewState.CAMERA;
 
     let cancelled = false;
 
@@ -187,7 +210,7 @@ const App: React.FC = () => {
            if (videoRef.current) videoRef.current.srcObject = null;
        }
     };
-  }, [capturedImage, isHomeOpen, t, viewState]);
+  }, [scan.stage, t, viewState]);
 
 
   // Handle Capture
@@ -229,6 +252,7 @@ const App: React.FC = () => {
      });
      
      activeAnalysisIdRef.current = null;
+     setMode('standard');
      dispatchScan({ type: 'CAPTURE', image: base64Image });
   }, [language, locationEnabled, refreshLocation]);
 
@@ -236,7 +260,10 @@ const App: React.FC = () => {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (file) {
+    if (file) await loadPhoto(file);
+  };
+
+  const loadPhoto = async (file: File) => {
       finishScene();
       try {
         capturedLocationRef.current = resolvePhotoLocation({
@@ -247,11 +274,11 @@ const App: React.FC = () => {
           getDeviceLocation: () => refreshLocation(language),
         });
         activeAnalysisIdRef.current = null;
+        setMode('standard');
         dispatchScan({ type: 'CAPTURE', image: await normalizeImageFile(file) });
       } catch {
         showNotification(t('errors.invalidImage'));
       }
-    }
   };
 
   useLayoutEffect(() => {
@@ -293,6 +320,8 @@ const App: React.FC = () => {
     activeAnalysisIdRef.current = id;
     dispatchScan({ type: 'START_ANALYSIS', image: base64 });
     let attachedLocation: LocationSnapshot | undefined;
+    let thumbnail: string | undefined;
+    let storedImage: string | undefined;
 
     try {
         const locationPromise = capturedLocationRef.current || resolvePhotoLocation({
@@ -301,12 +330,12 @@ const App: React.FC = () => {
           locationEnabled,
           getDeviceLocation: () => ensureLocation(language),
         });
-        const [location, thumbnail, storedImage] = await Promise.all([
+        [attachedLocation, thumbnail, storedImage] = await Promise.all([
           locationPromise,
           compressHistoryImage(base64, 400, 0.6),
           compressHistoryImage(base64, 1600, 0.76),
         ]);
-        attachedLocation = location;
+        const location = attachedLocation;
         if (controller.signal.aborted) return;
 
         if (!navigator.onLine) {
@@ -314,7 +343,7 @@ const App: React.FC = () => {
             id,
             image: storedImage,
             thumbnail,
-            language,
+            language, mode,
             location,
             createdAt,
           }));
@@ -323,7 +352,7 @@ const App: React.FC = () => {
           return;
         }
 
-        const result = await decipherImage(base64, location, language, controller.signal);
+        const result = await decipherImage(base64, location, language, controller.signal, mode);
         if (controller.signal.aborted) return;
         const record: AnalysisRecordV2 = {
           schemaVersion: 2,
@@ -331,7 +360,7 @@ const App: React.FC = () => {
           status: 'complete',
           image: storedImage,
           thumbnail,
-          language,
+          language, mode,
           location,
           result,
           createdAt,
@@ -354,9 +383,9 @@ const App: React.FC = () => {
           schemaVersion: 2,
           id,
           status: 'failed',
-          image: await compressHistoryImage(base64, 1600, 0.76),
-          thumbnail: await compressHistoryImage(base64),
-          language,
+          image: storedImage || base64,
+          thumbnail,
+          language, mode,
           location: attachedLocation,
           error: details,
           createdAt,
@@ -377,14 +406,16 @@ const App: React.FC = () => {
     capturedLocationRef.current = undefined;
     cropOrigin.current = undefined;
     setIsDrawerOpen(false);
+    setExample(null);
     dispatchScan({ type: 'OPEN_CAMERA' });
   };
 
   const handleHistorySelect = (item: HistoryItem, row?: HTMLElement, keyboard = false) => {
       analysisAbortRef.current?.abort();
       changeScene('record', () => {
+          setReturnView(viewState);
           setViewState(ViewState.CAMERA);
-          dispatchScan({ type: 'SHOW_RESULT', image: item.thumbnail, result: item });
+          dispatchScan({ type: 'SHOW_RESULT', image: records.find(record => record.id === item.id)?.image || item.thumbnail, result: item });
           setIsDrawerOpen(true);
       }, {
           photo: item.thumbnail ? row?.querySelector('[data-record-thumbnail]') : null,
@@ -440,10 +471,19 @@ const App: React.FC = () => {
     backToHome();
   };
 
+  const exitReading = () => {
+    finishScene();
+    if (currentResult && 'id' in currentResult) {
+      setViewState(returnView);
+      navigationFocus.current = null;
+    }
+    backToHome();
+  };
+
   const resetControl = (
-    <div className="pointer-events-auto fixed start-6 top-12 z-50">
-      <button type="button" data-camera-reset aria-label={t(isDrawerOpen && currentResult ? 'crop.retake' : 'aria.close')}
-        onClick={() => { finishScene(); resetCamera(); }} className="ll-icon-button h-11 w-11 rounded-2xl text-white">
+    <div className="pointer-events-auto fixed start-4 top-[max(1rem,env(safe-area-inset-top))] z-50">
+      <button type="button" data-camera-reset aria-label={t(currentResult ? 'common.back' : 'aria.close')}
+        onClick={exitReading} className="ll-icon-button h-11 w-11 rounded-2xl text-white">
         <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
         </svg>
@@ -457,6 +497,7 @@ const App: React.FC = () => {
         ref={fileInputRef}
         type="file"
         tabIndex={-1}
+        aria-hidden="true"
         accept="image/*"
         aria-label={t('scan.choosePhoto')}
         className="sr-only"
@@ -485,7 +526,7 @@ const App: React.FC = () => {
 
         {capturedImage && !isCropping ? (
             <div ref={photoFrame} className="absolute inset-0 flex items-center justify-center overflow-hidden">
-              <img ref={photoImage} src={capturedImage} className="h-full w-full max-w-none shrink-0 object-cover" alt={t('aria.capturedImage')} />
+              <img ref={photoImage} src={capturedImage} className={`h-full w-full max-w-none shrink-0 ${currentResult && !isDrawerOpen ? "object-contain bg-[#10100f]" : "object-cover"}`} alt={t('aria.capturedImage')} />
             </div>
         ) : (
              <video 
@@ -502,19 +543,21 @@ const App: React.FC = () => {
             <CropView 
                 imageSrc={capturedImage}
                 onConfirm={handleCropConfirm}
-                onCancel={resetCamera}
+                mode={mode} onMode={setMode}
+                onCancel={() => backToHome()}
             />
         )}
         
         {/* Analyzing Overlay - Improved Animation */}
         {isAnalyzing && (
-            <div ref={waitingOverlay} role="status" tabIndex={-1} className="absolute inset-0 z-50 flex items-center justify-center bg-black/72 backdrop-blur-md">
+            <div ref={waitingOverlay} role="status" tabIndex={-1} className="absolute inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm">
                 <div className="relative flex flex-col items-center">
-                    <div className="relative flex h-28 w-28 items-center justify-center rounded-full border border-white/14 bg-black/28 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
+                    <div className="ll-analyze relative flex h-28 w-28 items-center justify-center rounded-[2rem] border border-white/14 bg-black/28 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
                         <div className="absolute inset-2 animate-[spin_1.8s_linear_infinite] rounded-full border border-transparent border-t-[var(--ll-accent)]" />
                         <IconSparkles className="h-7 w-7 text-[var(--ll-accent)]" />
                     </div>
-                    <p className="mt-5 font-mono text-[10px] font-medium uppercase tracking-[0.24em] text-white/66">{t('scan.deciphering')}</p>
+                    <p className="mt-5 text-base font-semibold tracking-wide text-white">{t('scan.deciphering')} · {t('field.' + mode)}</p>
+                    <button type="button" className="mt-5 px-5 py-2 text-sm font-medium text-white/90 underline underline-offset-4" onClick={exitReading}>{t('history.cancel')}</button>
                 </div>
             </div>
         )}
@@ -650,39 +693,23 @@ const App: React.FC = () => {
             </>
         )}
 
-        {(capturedImage && !isCropping || isDrawerOpen) && (
-            <>
-                {(!isDrawerOpen || !currentResult) && resetControl}
-                
-                {/* Re-open Drawer Button - Shows when drawer is closed but we have a result */}
-                {capturedImage && !currentResult && !isAnalyzing && (
-                    <div
-                        aria-hidden={isDrawerOpen}
-                        inert={isDrawerOpen}
-                        className={`absolute inset-x-0 bottom-10 z-30 flex justify-center transition-[opacity,transform] duration-200 [transition-timing-function:var(--ll-ease-out)] ${
-                            isDrawerOpen ? 'pointer-events-none translate-y-2 opacity-0' : 'translate-y-0 opacity-100'
-                        }`}
-                    >
-                        <button 
-                            aria-label={t('result.essence')}
-                            onClick={() => setIsDrawerOpen(true)}
-                            className="ll-icon-button ll-pressable rounded-2xl p-3.5 text-white"
-                        >
-                            <IconChevronUp className="w-6 h-6" />
-                        </button>
-                    </div>
-                )}
-            </>
-        )}
+        {!isDrawerOpen && (currentResult || isAnalyzing || scan.stage === 'error' || scan.stage === 'pending') && resetControl}
       </div>
 
       {/* 2. Home Layer - Transitions away when !isHomeOpen */}
       {viewState === ViewState.CAMERA && (
           <div data-home-layer inert={!isHomeOpen} aria-hidden={!isHomeOpen} className={`absolute inset-0 z-20 transition-[opacity,transform] duration-200 [transition-timing-function:var(--ll-ease-out)] ${isHomeOpen ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-2 opacity-0'}`}>
-              <HomeView 
+              <HomeView active={isHomeOpen}
                 onScanStart={startScan}
                 onOpenHistory={openHistory}
                 onOpenSettings={openSettings}
+                onUpload={file => { if (file) void loadPhoto(file); else fileInputRef.current?.click(); }}
+                onOpenMap={() => navigateTo(ViewState.MAP)}
+                onExample={index => {
+                  setExample(index);
+                  dispatchScan({ type: 'SHOW_RESULT', image: guide[index].image, result: readGuide(index, t) });
+                  setIsDrawerOpen(true);
+                }}
               />
           </div>
       )}
@@ -690,12 +717,15 @@ const App: React.FC = () => {
       {/* Result Drawer */}
       <ResultDrawer
         result={currentResult}
+        image={capturedImage || undefined}
+        source={example === null ? undefined : guide[example].source}
+        resultLanguage={currentResult && 'id' in currentResult ? records.find(record => record.id === currentResult.id)?.language : language}
         canReopen={Boolean(capturedImage)}
         resetControl={resetControl}
         fromHistory={Boolean(currentResult && 'id' in currentResult)}
         onOpen={() => setIsDrawerOpen(true)}
         isOpen={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
+        onClose={() => capturedImage ? setIsDrawerOpen(false) : exitReading()}
         onShowNotification={showNotification}
       />
 
@@ -715,7 +745,7 @@ const App: React.FC = () => {
       {/* Map View */}
       {viewState === ViewState.MAP && (
         <Suspense fallback={<ViewLoader />}>
-          <MapView 
+          <MapView onSelect={handleHistorySelect}
             onClose={() => setViewState(ViewState.CAMERA)} 
           />
         </Suspense>

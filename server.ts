@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { createAiService } from './server/ai/providers';
 import { createApiApp } from './server/app';
 import { createBackgroundService } from './server/background/service';
@@ -13,7 +12,7 @@ async function startServer() {
   const useViteMiddleware = shouldUseViteMiddleware(config.nodeEnv, process.argv[1]);
   const ai = createAiService(config.ai);
   const background = createBackgroundService({ accessKey: config.unsplashAccessKey });
-  const location = createLocationService({ ipLocationUrl: config.ipLocationUrl });
+  const location = createLocationService({ ipLocationUrl: config.ipLocationUrl, geocoderProxy: config.geocoderProxy });
   const tts = createTtsService(config.tts);
   const app = createApiApp({
     ai,
@@ -27,6 +26,7 @@ async function startServer() {
   });
 
   if (useViteMiddleware) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
   } else {
@@ -37,7 +37,7 @@ async function startServer() {
     });
   }
 
-  app.listen(config.port, '0.0.0.0', () => {
+  app.listen(config.port, config.host, () => {
     console.info(JSON.stringify({
       level: 'info',
       event: 'server_started',

@@ -7,6 +7,8 @@ import type {
   LocationSnapshot,
 } from '../types';
 
+import type { ScanMode } from '../domain/model';
+
 export class ApiClientError extends Error {
   constructor(public readonly details: ApiError) {
     super(details.message);
@@ -38,11 +40,12 @@ export function decipherImage(
   location?: LocationSnapshot,
   language: AppLanguage = 'en',
   signal?: AbortSignal,
+  mode: ScanMode = 'standard',
 ): Promise<DecipherResult> {
   return apiRequest('/api/ai/decipher', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ base64Image, location, locationLabel: location?.label, language }),
+    body: JSON.stringify({ base64Image, location, language, mode }),
     signal,
   });
 }
@@ -58,7 +61,9 @@ export function generateDailyRecap(
   return apiRequest('/api/ai/recap', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ records: items.map(({ thumbnail, ...record }) => record), language }),
+    body: JSON.stringify({ records: items.slice(0, 100).reverse().map(({ title, essence, mirrorInsight, certainty }) => ({
+      title: title.slice(0, 300), essence: essence.slice(0, 1800), mirrorInsight: mirrorInsight.slice(0, 1800), certainty,
+    })), language }),
     signal,
   });
 }

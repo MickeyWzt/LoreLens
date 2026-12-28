@@ -5,11 +5,36 @@ import { AppLanguage } from '../types';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useHistoryStore } from '../store/useHistoryStore';
 import { getAccentStyles } from '../utils/accent';
+import { VoicePicker } from './VoicePicker';
+import { guide } from './Guide';
+import { Lens } from './PhotoLoupe';
 import { exportRecords } from '../domain/records';
 import { COLOR_PALETTES, getPaletteThemeColors } from '../utils/palettes';
 
 interface SettingsViewProps {
   onBack: () => void;
+}
+
+function MirrorPreview() {
+  const { t } = useTranslation();
+  const { image, key, points } = guide[0];
+  const [x, y] = points[0];
+  const comparison = t(key + '.comparison');
+  return (
+    <figure className="flex items-start gap-4 px-2 pt-2" data-mirror-preview>
+      <div className="relative mt-1 size-14 shrink-0" role="img" aria-label={t(key + '.title')}>
+        <Lens image={image} point={{ x, y }} zoom={10} width="100%" />
+      </div>
+      <div className="min-w-0 flex-1" aria-live="polite" aria-atomic="true">
+        <p className="text-xs font-medium leading-snug text-[var(--ll-accent)]">
+          {t('result.mirror')} · {t('field.explore')}
+        </p>
+        <blockquote key={comparison} dir="auto" className="ll-panel-enter mt-1.5 font-serif text-base leading-relaxed [text-wrap:pretty]">
+          {comparison}
+        </blockquote>
+      </div>
+    </figure>
+  );
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ onBack }) => {
@@ -109,7 +134,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onBack }) => {
           </svg>
         </button>
         <div>
-          <p className={`font-mono text-[9px] uppercase tracking-[0.2em] ${subTextClass}`}>LoreLens · 7.14</p>
+          <p className={`font-mono text-[9px] uppercase tracking-[0.2em] ${subTextClass}`}>LoreLens · 8.0</p>
           <h1 className="mt-0.5 font-serif text-3xl leading-none tracking-[-0.03em]">{t('settings.title')}</h1>
         </div>
         </div>
@@ -122,17 +147,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onBack }) => {
             {/* Language Section */}
             <div className="space-y-3">
                 <h2 className={`font-mono text-[9px] font-semibold uppercase tracking-[0.2em] ${subTextClass}`}>01 · {t('settings.language')}</h2>
-                <div className={`grid grid-cols-2 gap-2 rounded-[1.5rem] border p-2 ${borderClass} ${surfaceClass}`}>
+                <div role="group" aria-label={t('settings.language')} className={`grid grid-cols-2 gap-2 rounded-[1.5rem] border p-2 ${borderClass} ${surfaceClass}`}>
                     {languages.map((lang) => (
                          <button 
                             key={lang.code}
-                            onClick={() => setLanguage(lang.code)} 
+                            aria-pressed={language === lang.code}
+                            lang={lang.code}
+                            onClick={() => setLanguage(lang.code)}
                             className={`ll-pressable rounded-[0.95rem] border px-3 py-3 text-sm font-semibold transition-[transform,background-color,color,border-color] duration-150 ${language === lang.code ? `${accent.lightBg} ${accent.border} ${accent.text}` : `border-transparent ${subTextClass}`}`}
                         >
                             {lang.label}
                         </button>
                     ))}
                 </div>
+                <MirrorPreview />
             </div>
 
             {/* Appearance Section */}
@@ -168,7 +196,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onBack }) => {
                 {/* Full palette picker */}
                 <div className={`rounded-[1.35rem] border p-4 ${borderClass} ${surfaceClass}`}>
                     <span className={`mb-4 block text-xs font-semibold ${subTextClass}`}>{t('settings.accentColor')}</span>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div role="group" aria-label={t('settings.accentColor')} className="grid grid-cols-2 gap-2">
                         {COLOR_PALETTES.map((palette) => {
                             const isSelected = accentColor === palette.id;
                             return (
@@ -280,6 +308,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onBack }) => {
                     </div>
                 </button>
 
+                {readAloudEnabled && <VoicePicker />}
+
                 {/* Reduce Motion Toggle */}
                 <button
                     type="button"
@@ -357,12 +387,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onBack }) => {
                 <div className={`space-y-2 border-t pt-3 text-xs leading-relaxed ${borderClass} ${subTextClass}`}>
                     <p>{t('settings.privacyPhotos')}</p>
                     <p>{t('settings.privacyLocation')}</p>
+                    <a className="inline-block underline underline-offset-2" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors · Nominatim</a>
                     <p>{t('settings.privacyStorage')}</p>
+                    <p>{t('field.privacy')}</p>
                 </div>
             </details>
 
             <div className={`mt-auto border-t pt-6 text-center font-mono text-[9px] uppercase tracking-[0.12em] ${borderClass} ${subTextClass}`}>
-                <p>LoreLens · v7.14 · {t('settings.publicBeta')}</p>
+                <p>LoreLens · v8.0 · {t('settings.publicBeta')}</p>
                 <p className="mt-1 normal-case tracking-normal">{t('settings.aiDescription')}</p>
             </div>
         </div>

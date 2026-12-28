@@ -4,6 +4,7 @@ import {
   mergeRecordsByNewest,
   type AnalysisRecordV2,
   type AppLanguage,
+  type ScanMode,
   type LocationSnapshot,
 } from './model';
 
@@ -12,6 +13,7 @@ interface NewPendingRecord {
   image: string;
   thumbnail?: string;
   language: AppLanguage;
+  mode?: ScanMode;
   location?: LocationSnapshot;
   createdAt: number;
 }
@@ -24,6 +26,7 @@ export function createPendingRecord(input: NewPendingRecord): AnalysisRecordV2 {
     image: input.image,
     thumbnail: input.thumbnail,
     language: input.language,
+    mode: input.mode,
     location: input.location,
     createdAt: input.createdAt,
     updatedAt: input.createdAt,

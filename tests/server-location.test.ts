@@ -53,7 +53,7 @@ describe('server location service', () => {
     const service = module.createLocationService({ fetchImpl });
 
     await expect(service.reverse(36.1126, -115.1727, 'en')).resolves.toEqual({
-      label: 'Eiffel Tower Experience, Las Vegas, Nevada, United States',
+      label: 'Eiffel Tower Experience, Las Vegas, Nevada, United States', coverArea: 'Las Vegas',
     });
     const requestedUrl = new URL(String(fetchImpl.mock.calls[0][0]));
     expect(requestedUrl.searchParams.get('zoom')).toBe('18');
@@ -78,7 +78,7 @@ describe('server location service', () => {
     const service = module.createLocationService({ fetchImpl });
 
     await expect(service.reverse(40.07, 116.33, 'en')).resolves.toEqual({
-      label: 'Yuzhi East Road, Changping District, Beijing, China',
+      label: 'Yuzhi East Road, Changping District, Beijing, China', coverArea: 'Beijing',
     });
   });
 });

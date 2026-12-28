@@ -1,15 +1,14 @@
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import tailwindcss from '@tailwindcss/vite';
 
-export default defineConfig(({ mode }) => {
-    const env = loadEnv(mode, '.', '');
+export default defineConfig(() => {
     return {
       server: {
         port: 3000,
-        host: '0.0.0.0',
+        host: '127.0.0.1',
       },
       plugins: [
         tailwindcss(),
@@ -17,37 +16,7 @@ export default defineConfig(({ mode }) => {
         VitePWA({
           registerType: 'autoUpdate',
           workbox: {
-            globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,json,woff,woff2}'],
-            runtimeCaching: [
-              {
-                urlPattern: /^https:\/\/images\.unsplash\.com\/.*/i,
-                handler: 'StaleWhileRevalidate',
-                options: {
-                  cacheName: 'unsplash-images',
-                  expiration: {
-                    maxEntries: 50,
-                    maxAgeSeconds: 7 * 24 * 60 * 60 // 7 Days
-                  },
-                  cacheableResponse: {
-                    statuses: [0, 200]
-                  }
-                }
-              },
-              {
-                urlPattern: /^https:\/\/[a-z]\.basemaps\.cartocdn\.com\/.*/i,
-                handler: 'CacheFirst',
-                options: {
-                  cacheName: 'leaflet-tiles',
-                  expiration: {
-                    maxEntries: 500,
-                    maxAgeSeconds: 30 * 24 * 60 * 60 // 30 Days
-                  },
-                  cacheableResponse: {
-                    statuses: [0, 200]
-                  }
-                }
-              }
-            ]
+            globPatterns: ['**/*.{js,css,html,svg,jpg,png,ico,webmanifest,json,woff,woff2}'],
           },
           manifest: {
             name: 'LoreLens',

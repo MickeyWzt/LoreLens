@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { LocationControl } from '../components/LocationControl';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -34,12 +36,47 @@ describe('location bootstrap', () => {
       resources: { en: { translation: english } },
     });
     useSettingsStore.setState({ language: 'en', locationEnabled: true });
-    useAppContextStore.setState({ location: undefined, locationStatus: 'idle' });
+    useAppContextStore.getState().clearLocation();
   });
 
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    Reflect.deleteProperty(navigator, 'geolocation');
+  });
+
+  test('can retry after denial and displays coordinates before a delayed name arrives', async () => {
+    const user = userEvent.setup();
+    const getCurrentPosition = vi.fn()
+      .mockImplementationOnce((_ok, reject) => reject({ code: 1 }))
+      .mockImplementationOnce(ok => ok({ coords: { latitude: 39.8822, longitude: 116.4066, accuracy: 15 } }));
+    Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { getCurrentPosition } });
+    let finish!: (response: Response) => void;
+    const reverse = new Promise<Response>(resolve => { finish = resolve; });
+    vi.stubGlobal('fetch', vi.fn(() => reverse));
+    render(<I18nextProvider i18n={testI18n}><App /><LocationControl onOpenMap={() => undefined} /></I18nextProvider>);
+    expect(await screen.findByText(/Allow location/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: english.location.refresh }));
+    expect(await screen.findByText('39.882, 116.407')).toBeVisible();
+    expect(getCurrentPosition).toHaveBeenCalledTimes(2);
+    finish(Response.json({ data: { label: 'Temple of Heaven, Beijing', coverArea: 'Beijing' } }));
+    expect(await screen.findByText('Temple of Heaven, Beijing')).toBeInTheDocument();
+    expect(useAppContextStore.getState().location?.coverArea).toBe('Beijing');
+  });
+
+  test('switching off location invalidates a pending fix', async () => {
+    let resolve!: PositionCallback;
+    const getCurrentPosition = vi.fn((ok: PositionCallback) => { resolve = ok; });
+    Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { getCurrentPosition } });
+    const api = vi.fn();
+    vi.stubGlobal('fetch', api);
+    const pending = useAppContextStore.getState().refreshLocation('en');
+    useAppContextStore.getState().clearLocation();
+    resolve({ coords: { latitude: 12, longitude: 34, accuracy: 5 } } as GeolocationPosition);
+    expect((await pending).source).toBe('none');
+    expect(useAppContextStore.getState().location).toBeUndefined();
+    expect(api).not.toHaveBeenCalled();
+    expect(localStorage.getItem('lorelens_location_v2')).toBeNull();
   });
 
   test('requests location when the app opens even if the home view has no location logic', async () => {

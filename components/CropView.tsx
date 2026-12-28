@@ -2,9 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cropToPixels, DEFAULT_CROP, updateCrop, type CropHandle } from '../domain/crop';
 
+import type { ScanMode } from '../domain/model';
 import type { PhotoOrigin } from '../utils/viewMotion';
 
 interface CropViewProps {
+  mode: ScanMode;
+  onMode: (mode: ScanMode) => void;
   imageSrc: string;
   onConfirm: (croppedImage: string, origin?: PhotoOrigin) => void;
   onCancel: () => void;
@@ -17,7 +20,7 @@ interface RenderedImageRect {
   height: number;
 }
 
-export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCancel }) => {
+export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCancel, mode, onMode }) => {
   const { t } = useTranslation();
   const [crop, setCrop] = useState(DEFAULT_CROP);
   const [imageRect, setImageRect] = useState<RenderedImageRect>();
@@ -60,7 +63,8 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
     event.preventDefault();
     const deltaX = (event.clientX - drag.current.x) / imageRect.width * 100;
     const deltaY = (event.clientY - drag.current.y) / imageRect.height * 100;
-    setCrop((current) => updateCrop(current, drag.current!.handle, deltaX, deltaY));
+    const handle = drag.current.handle;
+    setCrop((current) => updateCrop(current, handle, deltaX, deltaY));
     drag.current = { ...drag.current, x: event.clientX, y: event.clientY };
   };
 
@@ -81,7 +85,7 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
 
   const performCrop = (event: React.MouseEvent<HTMLButtonElement>) => {
     const image = imageRef.current;
-    if (!image) return;
+    if (!image?.naturalWidth) return;
     const pixels = cropToPixels(crop, image.naturalWidth, image.naturalHeight);
     const canvas = document.createElement('canvas');
     canvas.width = pixels.width;
@@ -106,6 +110,15 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
     });
   };
 
+  const nudge = (event: React.KeyboardEvent, handle: CropHandle) => {
+    const directions: Record<string, [number, number]> = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] };
+    const delta = directions[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setCrop(current => updateCrop(current, handle, ...delta));
+  };
+
   const handles: Array<{ handle: CropHandle; className: string }> = [
     { handle: 'tl', className: '-left-4 -top-4' },
     { handle: 'tr', className: '-right-4 -top-4' },
@@ -114,20 +127,18 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
   ];
 
   return (
-    <section className="absolute inset-0 z-50 flex flex-col bg-[#0b0b0a] text-white">
-      <header className="absolute inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/88 to-transparent px-5 pb-12 pt-[max(1rem,env(safe-area-inset-top))]">
+    <section className="ll-crop-layout absolute inset-0 z-50 flex flex-col bg-[#0b0b0a] text-white">
+      <header className="flex shrink-0 items-center justify-between gap-2 px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))]">
         <button type="button" onClick={onCancel} className="ll-icon-button ll-pressable rounded-xl px-4 py-2.5 text-sm font-semibold">
-          {t('crop.retake')}
+          {t('common.back')}
         </button>
         <h2 className="font-mono text-[10px] font-medium uppercase tracking-[0.2em]">{t('crop.title')}</h2>
-        <button type="button" onClick={useFullImage} className="ll-icon-button ll-pressable rounded-xl px-4 py-2.5 text-sm font-semibold">
-          {t('crop.useFullImage')}
-        </button>
+        <span className="w-16" />
       </header>
 
       <div
         ref={containerRef}
-        className="relative flex-1 overflow-hidden touch-none"
+        className="relative min-h-0 flex-1 overflow-hidden touch-none"
         onPointerMove={moveDrag}
         onPointerUp={stopDrag}
         onPointerCancel={stopDrag}
@@ -147,6 +158,9 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
             style={{ left: imageRect.left, top: imageRect.top, width: imageRect.width, height: imageRect.height }}
           >
             <div
+              tabIndex={0}
+              aria-label={t('crop.hint')}
+              onKeyDown={event => nudge(event, 'move')}
               className="absolute cursor-move touch-none border border-[#f2efe6] shadow-[0_0_0_9999px_rgba(0,0,0,0.58)]"
               style={{ left: `${crop.x}%`, top: `${crop.y}%`, width: `${crop.width}%`, height: `${crop.height}%` }}
               onPointerDown={(event) => startDrag(event, 'move')}
@@ -175,8 +189,9 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
                   key={handle}
                   type="button"
                   aria-label={t('crop.resizeHandle')}
+                  onKeyDown={event => nudge(event, handle)}
                   onPointerDown={(event) => startDrag(event, handle)}
-                  className={`absolute z-10 h-9 w-9 touch-none rounded-xl border border-white/80 bg-[var(--ll-accent)] shadow-lg ${className}`}
+                  className={`absolute z-10 h-9 w-9 touch-none rounded-full border-[9px] border-transparent bg-white bg-clip-padding shadow-lg ${className}`}
                 />
               ))}
             </div>
@@ -184,11 +199,24 @@ export const CropView: React.FC<CropViewProps> = ({ imageSrc, onConfirm, onCance
         )}
       </div>
 
-      <footer className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black via-black/90 to-transparent px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-16 text-center">
-        <p className="mb-3 font-mono text-[9px] uppercase tracking-[0.14em] text-white/52">{t('crop.hint')}</p>
-        <button type="button" onClick={performCrop} className="ll-primary-action w-full rounded-[1.2rem] bg-[var(--ll-accent)] px-8 py-4 text-base font-bold text-[var(--ll-on-accent)]">
-          {t('crop.analyze')}
-        </button>
+      <footer className="mx-auto w-full max-w-xl shrink-0 px-4 pb-[max(1.2rem,env(safe-area-inset-bottom))] pt-3 text-center">
+        <p className="mb-3 text-xs text-white/70">{t('crop.hint')}</p>
+        <div className="mb-3 grid grid-cols-2 rounded-2xl bg-white/10 p-1">
+          {(['standard', 'deep'] as const).map(option =>
+            <button key={option} type="button" aria-pressed={mode === option} onClick={() => onMode(option)}
+              className="rounded-xl px-1 py-2 text-sm font-medium text-white/70 aria-pressed:bg-white aria-pressed:text-black">
+              {t('field.' + option)}
+            </button>)}
+        </div>
+        <p className="mb-3 text-xs text-white/70">{t('field.' + mode + 'Hint')}</p>
+        <div className="grid grid-cols-2 gap-3">
+          <button type="button" disabled={!imageRect} onClick={useFullImage} className="ll-pressable rounded-2xl border border-white/40 px-2 py-3 font-medium">
+            {t('crop.useFullImage')}
+          </button>
+          <button type="button" disabled={!imageRect} onClick={performCrop} className="ll-primary-action rounded-2xl bg-[var(--ll-accent)] px-2 py-3 font-semibold text-[var(--ll-on-accent)]">
+            {t('crop.analyze')}
+          </button>
+        </div>
       </footer>
     </section>
   );

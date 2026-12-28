@@ -1,193 +1,99 @@
-# LoreLens 7.14
+# LoreLens 8.0
 
-> Point. Scan. Understand. LoreLens is a camera-first cultural interpreter for curious travelers.
+**Photograph a detail. Read its story. Look again.** LoreLens is a camera-first cultural guide for travelers, available in 11 languages. Try either built-in photo without an API key. Choose a clue to inspect it through a movable lens.
 
-[**Try the public beta →**](https://lorelens-beta.onrender.com) · [Share feedback](https://github.com/MickeyWzt/LoreLens/issues)
+[Public beta](https://lorelens-beta.onrender.com) · [Feedback](https://github.com/MickeyWzt/LoreLens/issues) · [Migration](./MIGRATION.md)
 
-![LoreLens public beta demo](docs/assets/lorelens-demo.gif)
+The public beta and [previous demo](docs/assets/lorelens-demo.gif) may show an earlier build. The instructions below describe this source tree.
 
-Choose a detail, crop the area you care about, and let LoreLens turn the scene into cultural context, visual clues, and a more thoughtful way to explore it. The public beta supports 11 interface languages and keeps saved discoveries in your browser unless you export them.
+## 体验
 
-> **Beta note:** The current Render service may need time to wake after being idle, and AI analysis can take tens of seconds. The demo compresses the real analysis wait by 8×.
+- 在首页点圆点，依次切换祈年殿、琼华岛白塔和“今日一景”。封面选择保存在浏览器中。示例配有预写的讲解，不生成历史记录，也不调用图像分析。远程照片未就绪时，首页始终有一张内置照片。
+- 点快门拍照、从相册选择，或将照片拖入首页。先确定选区与解读深度，再点“解读选区”或“解读整图”。可以用方向键移动选框和四角。
+- 点解读中的局部缩图，放大镜会移到对应细节。拖动镜片、点照片或按方向键都能移动，按 Enter 回到当前线索，按 Esc 展开解读。标记位置为近似值。
+- “镜像洞察”根据所选语言，借一个读者可能熟悉的物件、习俗或日常场景来解释眼前的细节。在“设置 → 语言”里切换语言，可以对照同一块祈年殿匾额的 11 种预写讲解。预览不调用模型，不推断读者的国籍。新照片在解读时一并生成类比，历史记录保留当时的内容。
+- “我的发现”支持按标题、地点和线索检索。今日回顾提取本地日期内最近的 100 条完整记录，按时间顺序整理。点时间线可以回到照片。
+- 安装完成并缓存后，离线也能看示例、查看记录、选图裁剪。断网时新照片可以保留在本机。联网后需手动重试，离开处理中页面会中止等待。已发出的上游请求仍可能计费。
 
-LoreLens 是面向全球旅行场景的文化解读 PWA。用户可以拍照或选择本地照片、调整关注区域，并获得与画面相关的文化线索、观察提示和行动建议。
+## 启动
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/MickeyWzt/LoreLens)
-
-7.14 保留了原有的沉浸式深色界面、玻璃卡片和相机体验，同时重构了扫描状态、AI 服务、定位、历史数据、离线能力、国际化、无障碍和生产服务器。
-
-## 主要能力
-
-- 扫描状态机：主页、相机、裁剪、分析、结果、错误和待处理状态互斥，离开页面会取消过期分析请求。
-- 公开测试版使用 Qwen 3.8 Flash 识图和生成共鸣回顾，也支持显式配置 DeepSeek 文字服务或 Gemini 备用服务。
-- 自然朗读：中文和英文使用小米 `mimo-v2.5-tts`；日、韩、西、法、德、意、葡、俄语使用低延迟的 `qwen3-tts-flash`；阿拉伯语、离线或云端故障时使用设备语音。
-- 安全服务端：API Key 只保存在服务端环境变量中；包含 10 MB 请求限制、超时、速率限制、安全响应头、请求 ID 和不记录请求正文的结构化日志。
-- 可靠定位：高精度 GPS → 低精度 GPS → 上次有效位置 → 可选 IP 粗略位置 → 明确不可用，不会伪造默认城市。
-- 定位辅助默认开启：相机拍摄时刷新并绑定设备定位；上传 JPEG 优先读取照片自身的 EXIF GPS，没有 EXIF 时不会冒用当前地点。
-- AI 定位交叉验证：完整传递坐标、精度、来源、时间与附近 POI；视觉和定位冲突或疑似仿制品时不生成确定地图链接。
-- 本地优先记录：分析图片经过压缩后保存在浏览器本地；离线裁剪会生成待处理记录，只有用户主动重试才会上传。
-- 版本化备份：支持 V2 JSON 导出、schema 校验导入和按记录 ID/更新时间合并。
-- PWA：字体、样式、脚本和应用壳本地缓存；地图与远程背景图使用受控运行时缓存。
-- 十一种语言：简体中文、英语、日语、韩语、西班牙语、法语、德语、意大利语、葡萄牙语、俄语和阿拉伯语，包含 RTL、键盘操作、减少动效和安全区适配。
-
-## 运行要求
-
-- Node.js 20.19+ 或 22.12+
-- npm 10+
-- 现代 Chromium、Safari 或 Firefox 浏览器
-- 至少配置一个图像 AI Provider 才能进行真实图片解读
-
-## 本地开发
+建议 Node.js 22.14+。在项目根目录运行以下 PowerShell 命令。
 
 ```powershell
-npm install
-Copy-Item .env.example .env.local
+npm ci
+if (-not (Test-Path -LiteralPath .env.local)) { Copy-Item -LiteralPath .env.example -Destination .env.local }
 npm run dev
 ```
 
-默认地址为 `http://localhost:3000`。请在 `.env.local` 中填入需要的密钥；不要把该文件提交到 Git。
+默认地址为 [http://127.0.0.1:3000](http://127.0.0.1:3000)。本机配置在 `.env.local`，修改后重启进程。已导出的系统环境变量优先于该文件。密钥只供服务端使用，请勿写入前端、`VITE_*` 变量或 Git。
 
-最小推荐配置：
+## 分析与费用
 
-```dotenv
-VISION_PROVIDER=qwen
-QWEN_API_KEY=your_qwen_key
-TEXT_PROVIDER=qwen
-QWEN_TEXT_MODEL=qwen3.8-flash
-MIMO_API_KEY=your_mimo_key
-```
+把项目密钥填到 `OPENAI_API_KEY` 即可启用解读和今日回顾。无密钥时仍能看示例和本地记录。浏览器只选择模式，服务端向 [OpenAI Responses API](https://developers.openai.com/api/docs/guides/structured-outputs) 发送一条请求，指定 `store: false` 和严格的输出结构。
 
-识图和共鸣回顾共用 Qwen 的密钥。用户主动生成回顾时，服务端把记录中的文字发送给回顾模型。未配置 AI 时，应用仍可启动并验证相机、裁剪、离线记录、历史、地图和设置，分析操作会显示明确的“服务尚未配置”状态。
+| 任务 | 默认模型 | 配置 | 推理强度 |
+| --- | --- | --- | --- |
+| 日常解读 | [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) | `OPENAI_VISION_MODEL` | low |
+| 深度解读，铭文与相似地标辨析 | [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | `OPENAI_DEEP_MODEL` | medium |
+| 今日回顾，仅发送精选文字 | [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) | `OPENAI_RECAP_MODEL` | low |
 
-## 环境变量
+- `OPENAI_MONTHLY_BUDGET_USD` 默认 90 美元，设为 0 可拦截分析。`OPENAI_RESET_DAY_UTC` 默认每月 2 日，支持 1 至 28 日。两项均为本应用配置。实际发放数额、过期日与模型权限以项目账户为准。[订阅抵扣规则](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)
+- `server/ai/budget.ts` 依据[标准短上下文单价](https://developers.openai.com/api/docs/pricing)预留费用，再按响应的 token 使用量结算。超时、断线或缺少用量数据时保留预估值。失败不会自动再发一笔请求。更换模型时先核实价格和能力。
+- `OPENAI_USAGE_DIR` 默认 `.usage`，只写入周期累计费用，单位为百万分之一美元。用于单进程、有持久磁盘的服务。缓存写入、区域附加费和估算差异都可能影响账单。其他应用支出、并行实例和临时磁盘重置无法在此合并，仍需核对平台账单。
+- `AI_TIMEOUT_MS` 默认为 90000。`API_RATE_LIMIT_PER_MINUTE`、`AI_RATE_LIMIT_PER_DAY`、`TTS_RATE_LIMIT_PER_DAY` 按来源 IP 限制请求，默认分别为 120、30、100。
 
-完整模板见 [.env.example](./.env.example)。
+## 朗读
 
-| 变量 | 默认值 | 用途 |
+进入“设置 → 启用朗读”，按语言选择音色并试听，语速范围 0.75 至 1.35 倍。点解读右上角的扬声器播放，再点一次可停止。最后一段已生成的音频可在内存中重播，刷新后清空。
+
+| 选择 | 开启方式 | 适用情况 |
 | --- | --- | --- |
-| `PORT` | `3000` | Express/Vite 开发服务器端口 |
-| `TRUST_PROXY_HOPS` | `0` | 可信反向代理跳数；Render 部署设为 `1` |
-| `API_RATE_LIMIT_PER_MINUTE` | `120` | 每个来源 IP 的 API 每分钟请求上限 |
-| `AI_RATE_LIMIT_PER_DAY` | `30` | 每个来源 IP 的每日 AI 请求上限 |
-| `TTS_RATE_LIMIT_PER_DAY` | `100` | 每个来源 IP 的每日云端朗读请求上限 |
-| `VISION_PROVIDER` | `qwen` | 图像 Provider：`qwen` 或 `gemini` |
-| `QWEN_API_KEY` / `DASHSCOPE_API_KEY` | 空 | Qwen/DashScope 服务端密钥 |
-| `QWEN_VISION_MODEL` | `qwen3.8-flash` | Qwen 视觉模型 |
-| `QWEN_BASE_URL` | DashScope compatible-mode v1 | OpenAI 兼容 Base URL |
-| `QWEN_TTS_API_KEY` | 复用 `QWEN_API_KEY` | 可选独立千问 TTS 密钥 |
-| `QWEN_TTS_MODEL` | `qwen3-tts-flash` | 日、韩、西、法、德、意、葡、俄语云端朗读模型 |
-| `QWEN_TTS_BASE_URL` | `https://dashscope.aliyuncs.com/api/v1` | 千问原生 TTS API Base URL |
-| `QWEN_TTS_VOICE` | `Cherry` | 千问多语言系统音色 |
-| `TEXT_PROVIDER` | `qwen` | 可选 `qwen`、`deepseek` 或 `gemini`。已有部署配置了 DeepSeek 密钥并省略此项时，继续使用 DeepSeek。 |
-| `QWEN_TEXT_MODEL` | `qwen3.8-flash` | 共鸣回顾使用的 Qwen 文字模型 |
-| `DEEPSEEK_API_KEY` | 空 | DeepSeek 服务端密钥 |
-| `DEEPSEEK_TEXT_MODEL` | `deepseek-chat` | DeepSeek 文字模型 |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/v1` | DeepSeek Base URL |
-| `GEMINI_API_KEY` | 空 | Gemini 主 Provider 或备用 Provider 密钥 |
-| `VISION_FALLBACK_PROVIDER` | `gemini` | 图像备用 Provider；仅可恢复错误时最多调用一次 |
-| `TEXT_FALLBACK_PROVIDER` | `gemini` | 文字备用 Provider；仅可恢复错误时最多调用一次 |
-| `AI_TIMEOUT_MS` | `30000` | 单次上游请求超时，范围 1000–120000 ms |
-| `MIMO_API_KEY` | 空 | 小米 MiMo TTS 服务端密钥；为空时全部使用设备语音 |
-| `MIMO_TTS_MODEL` | `mimo-v2.5-tts` | 小米内置精品音色模型 |
-| `MIMO_BASE_URL` | `https://api.xiaomimimo.com/v1` | 小米 MiMo API Base URL |
-| `MIMO_TTS_TIMEOUT_MS` | `30000` | 单次语音生成超时，范围 1000–120000 ms |
-| `MIMO_TTS_VOICE_ZH` / `MIMO_TTS_VOICE_EN` | `茉莉` / `Mia` | 中英文预设音色 |
-| `UNSPLASH_ACCESS_KEY` | 空 | 可选动态城市背景图；为空时使用缓存或品牌渐变 |
-| `IP_LOCATION_URL` | 空 | 可选粗略 IP 定位 JSON 地址，需返回经纬度字段 |
+| 设备语音 | 无需密钥，选择“设备语音”可跳过应用的云端合成接口 | 优先选系统中的自然音色。实际语言包和离线能力取决于设备 |
+| 小米 MiMo | `MIMO_TTS_ENABLED=true` 和 `MIMO_API_KEY` | 中英文各四种音色。`mimo-v2.5-tts` 在[小米价目表](https://mimo.mi.com/platform/docs/zh-CN/price)中标为限时免费，优惠结束前需关闭开关或重新评估费用 |
+| Azure Speech | 配置 F0 资源的 `AZURE_SPEECH_KEY`、`AZURE_SPEECH_REGION`，并设置 `AZURE_SPEECH_F0_ENABLED=true` | 11 种语言各两种音色。[F0 神经语音免费额度](https://azure.microsoft.com/en-us/pricing/details/speech/)为每月 50 万字符。应用不能验证密钥所属计费层级 |
 
-备用 Provider 只会在超时、HTTP 429 或可恢复的 5xx 错误时尝试一次。参数错误、内容错误和 schema 错误不会自动重复计费。
+本机 `.env.example` 默认关闭云端语音。Render 测试站开启 MiMo，需服务端配置密钥，限免结束前应重新评估。自动选择时优先使用已启用并支持该语言的 MiMo，其次是已启用的 Azure。一次请求失败会尝试设备语音。云端朗读会发送所需文本，部分系统音色也需要联网。合成语音与分析分开计费。
 
-## 生产构建
+## 每日封面
+
+只需在服务端设置 `UNSPLASH_ACCESS_KEY`。应用不使用 Secret Key。首页可见且选用动态封面时，按设备的本地日期、时段、横竖屏和可选的城市或地区名搜索。拒绝位置权限或没有可靠的地区名时使用通用风景。封面仅供欣赏，照片不代表实地定位，也不发给分析模型。
+
+- 早晨、白天、傍晚、夜间分别从本地 05:00、12:00、17:00、20:00 开始，午夜按新日期轮换。同一时段内，同一标签页复用已选照片的地址及署名。
+- 同一服务进程合并相同请求，最多同时搜索 6 次。一次最多取 12 条结果，按图片说明挑选场景。命中缓存保留 24 小时，空结果保留 30 分钟。地区无匹配时复用通用候选。缓存最多 256 组。
+- 依照 [Unsplash API 返回的限额](https://unsplash.com/documentation#rate-limiting)，剩余量不高于 5% 时暂停新搜索 10 分钟，给主动保存预留空间。限流后优先遵守 Retry-After。服务中断时只复用同一组最近的照片资料，未命中便使用内置图。
+- 按 [Unsplash API 展示规范](https://help.unsplash.com/en/articles/2511245-unsplash-api-guidelines)从官方 CDN 加载，保留 `ixid` 与摄影师、平台署名。普通浏览不计下载，用户点击保存时请求官方返回的 `download_location`。应用不另存图像副本作图床。
+
+## 数据与定位
+
+- 记录保存在本站的 IndexedDB 中，`lorelens_records_v2` 兼容旧记录。导出的备份可能含照片、地点和原始讲解，请妥善保管。
+- 获得浏览器许可后，首页先显示取整至小数点后三位的坐标，再向 [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) 查询地名。点击左上角位置打开地图，准星重新定位。在本地网络有需要时可单独设置 `NOMINATIM_PROXY`，只影响地名查询。地图使用 [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) 在线底图，按浏览器缓存规则加载。
+- 拍照时使用设备位置，选图时只参考照片自身的 EXIF。定位超时会再试低精度，最近 30 分钟内的缓存标为上次位置。配置 `IP_LOCATION_URL` 可启用粗略定位。明确拒绝定位时跳过缓存及 IP 查询。关闭定位可清除设备定位缓存，阻止后续识别附带坐标。
+- 照片在浏览器重新编码。模型只能返回地点证据是否相符。确认固定地标、位置匹配、有可信 GPS 或 EXIF 坐标时，应用才为新结果拼接地图链接。
+- 回顾只发标题、摘要、镜像类比和可信程度。类比与真实观察分开，类比中的地名不作为到访依据。朗读和回顾均不发送历史照片。
+
+## 构建与服务
 
 ```powershell
 npm run typecheck
 npm test
+npm audit --omit=dev --audit-level=high
 npm run build
 npm start
 ```
 
-`npm run build` 会生成前端资源、Service Worker 和 `dist/server.cjs`。`npm start` 从 `dist` 提供生产静态资源与 API；可以通过 `PORT` 更改监听端口。
+前端与 Service Worker 位于 `dist/`，Node 入口位于 `dist-server/server.cjs`。应用同时需要静态资源与 Express API。`HOST`、`PORT` 控制监听。通过反向代理时设置正确的 `TRUST_PROXY_HOPS`，外部访问使用 HTTPS。`render.yaml` 仅提供模板，临时磁盘上的累计用量可能在重启后丢失。
 
-反向代理需保留 HTTPS、`X-Request-ID` 和正常的流式请求语义。相机、定位、Service Worker 和剪贴板等能力在非 localhost 环境通常要求 HTTPS。
-
-## Render 公开测试版
-
-仓库根目录的 `render.yaml` 定义了完整的 Node Web Service。创建 Blueprint 时可以配置以下密钥。
-
-- `QWEN_API_KEY`
-- `MIMO_API_KEY`
-- `UNSPLASH_ACCESS_KEY`
-
-Render 会执行 `npm ci --include=dev && npm run build`，随后以 `npm start` 启动，并使用 `/api/health` 进行健康检查。生产环境启用一层可信代理、90 秒 AI 上游超时、每分钟 API 限流以及 AI/TTS 每日额度；修改额度只需调整 Render 环境变量。
-
-免费 Render Web Service 适合公开测试，但闲置后会休眠。正式推广时应改为常驻实例，并在 AI 服务商后台配置余额提醒与消费上限。
-
-## API
-
-| 方法与路径 | 说明 |
+| 请求 | 用途 |
 | --- | --- |
-| `GET /api/health` | 返回可用能力，不返回密钥或模型凭据 |
-| `POST /api/ai/decipher` | 解读一张 data URL 图片，返回标准 LoreLens 结果 |
-| `POST /api/ai/recap` | 根据本地记录生成旅行回顾 |
-| `POST /api/tts/speech` | 使用服务端小米 MiMo 为中英文生成 WAV 朗读音频 |
-| `GET /api/location/reverse` | 将坐标转换为可读地点标签 |
-| `GET /api/location/ip` | 使用已配置的 IP 定位服务返回粗略位置 |
-| `GET /api/background` | 获取按“地点 + 时间段”缓存的 Unsplash 背景 |
-| `POST /api/background/download` | 按 Unsplash 规则记录下载事件 |
+| `GET /api/health` | 查看已配置能力，不能验证实际账户权限、余额或可用性 |
+| `POST /api/ai/decipher` | 发送图片、语言、模式和可选位置 |
+| `POST /api/ai/recap` | 根据观察文字生成回顾 |
+| `POST /api/tts/speech` | 合成 WAV，禁止 HTTP 缓存 |
+| `GET /api/location/reverse`、`GET /api/location/ip` | 位置辅助 |
+| `GET /api/background`、`POST /api/background/download` | 城市背景与下载事件 |
 
-错误响应统一为：
+## 示例资料
 
-```json
-{
-  "error": {
-    "code": "UPSTREAM_UNAVAILABLE",
-    "message": "The service is temporarily unavailable.",
-    "retryable": true,
-    "requestId": "..."
-  }
-}
-```
+祈年殿示例参考北京市公园管理中心的[建筑介绍](https://gygl.beijing.gov.cn/mlgy/mlgy_gyjg01/201912/t20191211_1048233.html)与[柱数寓意](https://gygl.beijing.gov.cn/whgy/whgy_wsgc/201912/t20191206_885769.html)。`tiantan.jpg` 来自项目已有照片 `Temple_of_Heaven.jpg`，公开分发前需核实原作者和许可。
 
-## 本地数据与隐私
-
-- 设置键：`lorelens_settings_v2`
-- 记录键：IndexedDB/localForage 中的 `lorelens_records_v2`
-- 定位缓存键：`lorelens_location_v2`
-- 背景缓存前缀：`lorelens_background_v2:`
-- AI Key 不会写入浏览器、本地历史、导出文件或日志。
-- 照片只在用户主动开始分析时发送；开启定位后，位置会随照片发送以提高识别准确率。
-- 离线照片不会自动上传；联网后必须由用户点击“重试”。
-- JSON 导出可能包含用户选择保存的压缩照片和地点，因此应按私人备份处理。
-
-从 7.13 升级时的数据兼容和 API 变更见 [MIGRATION.md](./MIGRATION.md)。
-
-## 项目结构
-
-```text
-components/            页面与交互组件
-domain/                Zod schema、状态机、裁剪与记录逻辑
-services/              浏览器端 AI、定位、背景图和朗读服务
-server/                Express API、Provider、缓存和定位服务
-store/                 设置、历史与应用上下文状态
-public/locales/        十一种语言资源
-tests/                 Vitest、RTL 和 API 集成测试
-```
-
-## 常用命令
-
-| 命令 | 作用 |
-| --- | --- |
-| `npm run dev` | 启动开发服务器和 Vite 中间件 |
-| `npm run typecheck` | 运行 TypeScript 检查 |
-| `npm test` | 运行全部 Vitest 测试 |
-| `npm run test:watch` | 监听模式运行测试 |
-| `npm run build` | 构建生产客户端、PWA 和服务端 |
-| `npm start` | 启动已构建的生产服务 |
-
-## 验收基线
-
-- TypeScript 检查通过
-- 26 个测试文件、106 项测试通过
-- 生产主入口 chunk 约 291 KB，地图、历史和设置按需加载
-- `npm audit --audit-level=high` 无 high/critical 漏洞
-- 已在 390×844、430×932 和 1440×900 的真实 Chromium 浏览器中验证核心流程
+白塔示例参考[北京市文物局资料](https://wwj.beijing.gov.cn/bjww/resource/cms/article/bjww_362762/10864876/2020091610092633177.pdf#page=87)。`beihai.jpg` 为项目已有尺寸版本，原图 [Beihai Park 65402](https://commons.wikimedia.org/wiki/File:Beihai_Park_65402.jpg)，摄影 Xiquinho Silva，按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 授权。页面展示时会裁切和放大局部。

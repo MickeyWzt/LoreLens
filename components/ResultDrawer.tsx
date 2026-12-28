@@ -3,7 +3,8 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { animate, useMotionValue } from 'motion/react';
 import { dialogKeys, finishScene, motionTime, useSystemReducedMotion } from '../utils/viewMotion';
 import { useTranslation } from 'react-i18next';
-import { DecipherResult } from '../types';
+import { PhotoLoupe } from './PhotoLoupe';
+import type { AppLanguage, DecipherResult } from '../types';
 import { triggerHaptic } from '../utils';
 import { IconChevronDown, IconShare, IconSpeaker } from './Icons';
 import { cancelSpeech, speakText } from '../services/speechService';
@@ -11,6 +12,9 @@ import { useSettingsStore } from '../store/useSettingsStore';
 
 interface ResultDrawerProps {
   result: DecipherResult | null;
+  image?: string;
+  source?: string;
+  resultLanguage?: AppLanguage;
   isOpen: boolean;
   onClose: () => void;
   onOpen?: () => void;
@@ -43,14 +47,19 @@ export const ResultDrawer = (props: ResultDrawerProps) => props.result
   ? <ResultPanel {...props} result={props.result} />
   : null;
 
-function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, resetControl, onShowNotification }:
+function ResultPanel({ result, image, source, resultLanguage, isOpen, onClose, onOpen, canReopen, fromHistory, resetControl, onShowNotification }:
   ResultDrawerProps & { result: DecipherResult }) {
   const { t } = useTranslation();
-  const { readAloudEnabled: showAudioPlayer, language, reduceMotion } = useSettingsStore();
+  const { readAloudEnabled: showAudioPlayer, language, reduceMotion, voices, speechRate } = useSettingsStore();
   const prefersReducedMotion = useSystemReducedMotion();
   const quiet = Boolean(reduceMotion || prefersReducedMotion);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
+  const [inspect, setInspect] = useState<number | null>(null);
+  const audioId = useRef(0);
+  const clues = result.clues || [];
+  const mapUrl = result.mapUri?.startsWith('https://') ? result.mapUri : undefined;
+  const reopen = () => { setInspect(null); onOpen?.(); };
   const frame = useRef<HTMLDivElement>(null);
   const shell = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -66,6 +75,7 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
   const drag = useRef<{ pointer: number; y: number; lastY: number; time: number; velocity: number; start: number } | null>(null);
 
   const stopAudio = () => {
+    audioId.current++;
     cancelSpeech();
     setIsPlaying(false);
     setIsLoadingAudio(false);
@@ -73,7 +83,7 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
   useEffect(() => {
     if (isOpen) triggerHaptic(50);
     else stopAudio();
-    return () => cancelSpeech();
+    return () => { audioId.current++; cancelSpeech(); };
   }, [isOpen]);
 
   // Both anchors stay in layout. The button hit target is already at its final position.
@@ -139,7 +149,7 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
     settle(isOpen, release.current);
     release.current = 0;
     if (isOpen && !wasOpen.current) frame.current?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
-    else if (!isOpen && wasOpen.current) {
+    else if (!isOpen && wasOpen.current && inspect === null) {
       const target = canReopen ? toggle.current : document.querySelector<HTMLElement>('[data-shutter]');
       target?.focus({ preventScroll: true });
     }
@@ -173,24 +183,31 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
       return;
     }
 
+    const id = ++audioId.current;
+    const lang = resultLanguage || language;
     setIsLoadingAudio(true);
     try {
-      const text = `${result.title}. ${result.essence}. ${t('result.mirror')}: ${result.mirrorInsight}.`;
-      setIsPlaying(true);
-      setIsLoadingAudio(false);
-      await speakText(text, language);
-    } catch (error) {
-      onShowNotification?.(error instanceof Error ? error.message : t('result.shareError'));
+      const text = [result.title, result.essence, result.caveat, ...clues.map(item => item.detail),
+        result.mirrorInsight, result.philosophy, result.quickAction].filter(Boolean).join('\n');
+      await speakText(text, lang, {
+        voice: voices[lang], rate: speechRate,
+        onStart() {
+          if (id !== audioId.current) return;
+          setIsLoadingAudio(false);
+          setIsPlaying(true);
+        },
+      });
+    } catch {
+      if (id === audioId.current) onShowNotification?.(t('field.noVoice'));
     } finally {
-      setIsPlaying(false);
-      setIsLoadingAudio(false);
+      if (id === audioId.current) { setIsPlaying(false); setIsLoadingAudio(false); }
     }
   };
 
   const handleShare = async () => {
     if (!result) return;
     const text = `${result.title}\n\n${result.essence}\n\n"${result.mirrorInsight}"\n\n- via LoreLens`;
-    const url = result.mapUri || window.location.href;
+    const url = window.location.origin;
     const shareData = { title: `LoreLens: ${result.title}`, text: text, url: url };
 
     if (navigator.share) {
@@ -228,18 +245,21 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
       aria-labelledby={isOpen ? 'lorelens-result-title' : undefined}
       onKeyDown={event => { if (isOpen) dialogKeys(event, () => close(true)); }}>
       {isOpen && resetControl}
-      <div ref={frame} className="relative mx-auto h-[88dvh] w-full max-w-lg">
+      {!isOpen && inspect !== null && image && clues.length > 0 && (
+        <PhotoLoupe image={image} clues={clues} initial={inspect} onDismiss={reopen} />
+      )}
+      <div ref={frame} className="relative mx-auto h-[min(88dvh,calc(100dvh-4.6rem))] w-full max-w-lg">
         <span ref={openedAnchor} aria-hidden="true" className="invisible absolute -top-14 h-11 w-11" />
         <span ref={closedAnchor} aria-hidden="true" className="invisible absolute bottom-10 h-[calc(3.25rem+2px)] w-[calc(3.25rem+2px)]" />
         {(isOpen || canReopen) && (
-          <div className={`absolute inset-x-0 z-10 flex justify-center ${isOpen ? '-top-14' : 'bottom-10'}`}>
+          <div data-inspecting={!isOpen && inspect !== null} className={`absolute inset-x-0 z-10 flex justify-center ${isOpen ? '-top-14' : 'bottom-10'}`}>
             <button ref={toggle} type="button" aria-label={t(isOpen ? 'aria.close' : 'result.essence')}
               aria-expanded={isOpen} aria-controls="lorelens-result-sheet"
               className={`pointer-events-auto relative rounded-2xl ${isOpen ? 'h-11 w-11' : 'h-[calc(3.25rem+2px)] w-[calc(3.25rem+2px)]'}`}
               onClick={event => {
                 keyboard.current = event.detail === 0;
                 if (isOpen) close(keyboard.current);
-                else onOpen?.();
+                else reopen();
               }}>
               <span ref={toggleSkin} className="ll-icon-button absolute inset-0 rounded-2xl text-white">
                 <IconChevronDown className="h-6 w-6" />
@@ -276,17 +296,17 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
                 {/* Header: Title & Actions */}
                 <div className="flex items-start justify-between gap-5">
                     <div className="min-w-0">
-                        <p className={`mb-3 font-mono text-[9px] uppercase tracking-[0.22em] ${textMuted}`}>01 · {t('result.essence')}</p>
-                        <h2 id="lorelens-result-title" tabIndex={-1} className={`outline-none font-serif text-[clamp(2.65rem,11vw,4rem)] font-normal leading-[0.94] tracking-[-0.04em] ${textMain}`}>
+                        <p className={`mb-3 font-mono text-[9px] uppercase tracking-[0.22em] ${textMuted}`}>01 · {source ? t('field.explore') : result.certainty ? t('field.' + result.certainty) : t('result.essence')}</p>
+                        <h2 id="lorelens-result-title" tabIndex={-1} className={`outline-none font-serif text-[clamp(2.65rem,11vw,4rem)] font-normal leading-[0.94] tracking-[-0.04em] [overflow-wrap:anywhere] ${textMain}`}>
                             {result.title}
                         </h2>
                     </div>
                     <div className="mt-1 flex shrink-0 gap-2">
                         {showAudioPlayer && (
                             <button 
-                                aria-label={t('aria.readAloud')}
+                                aria-label={isLoadingAudio || isPlaying ? t('field.stop') : t('aria.readAloud')}
                                 onClick={handlePlayAudio}
-                                disabled={isLoadingAudio}
+                                title={t("field.voiceNotice")}
                                 className={`ll-pressable flex h-10 w-10 items-center justify-center rounded-xl border transition-[transform,background-color] duration-150 ${
                                     isPlaying ? 'border-[var(--ll-accent)] bg-[var(--ll-accent)] text-[var(--ll-on-accent)]' :
                                     isLoadingAudio ? 'border-[var(--ll-accent-border)] bg-[var(--ll-accent-soft)] text-[var(--ll-accent)]' :
@@ -296,7 +316,7 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
                                 {isLoadingAudio ? (
                                     <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
                                 ) : (
-                                    <IconSpeaker className={`w-5 h-5 ${isPlaying ? 'fill-current' : ''}`} />
+                                    isPlaying ? <span className="size-3 rounded-sm bg-current" /> : <IconSpeaker className="size-5" />
                                 )}
                             </button>
                         )}
@@ -315,6 +335,17 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
                     <p className={`text-[19px] font-semibold leading-relaxed tracking-[-0.015em] ${textMain}`}>
                         {result.essence}
                     </p>
+                    {result.caveat && <p className="mt-3 border-s-2 border-[var(--ll-secondary)] ps-3 text-sm leading-relaxed text-[var(--ll-text-sub)]">{result.caveat}</p>}
+                    {clues.length > 0 && image && <div className="ll-details" aria-label={t('field.clues')}>
+                      {clues.map((clue, index) => <button type="button" key={index} className="ll-pressable max-w-full [overflow-wrap:anywhere]"
+                        onClick={event => { setInspect(index); close(event.detail === 0); }}>
+                        <span className="ll-focus-chip" aria-hidden="true">
+                          <img draggable={false} alt="" src={image} style={{ transform: 'translate(-' + clue.x + '%, -' + clue.y + '%)' }}/>
+                        </span>
+                        {clue.label}
+                        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5M6 10h8m-4-4v8"/></svg>
+                      </button>)}
+                    </div>}
                 </div>
 
                 {/* Mirror Insight (Feature Highlight) */}
@@ -324,9 +355,10 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
                             <span className="h-px w-7 bg-current opacity-45"></span>
                             02 · {t('result.mirror')}
                         </h3>
-                        <p className={`font-serif text-[1.45rem] italic leading-[1.38] tracking-[-0.02em] ${mirrorText}`}>
+                        <blockquote lang={resultLanguage || language} dir="auto"
+                          className={`font-serif text-[1.45rem] italic leading-[1.38] tracking-[-0.02em] [text-wrap:pretty] [overflow-wrap:anywhere] ${mirrorText}`}>
                             “{result.mirrorInsight}”
-                        </p>
+                        </blockquote>
                     </div>
                 </div>
 
@@ -349,9 +381,9 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
                     <div>
                         <h3 className={`mb-1 font-mono text-[9px] font-semibold uppercase tracking-[0.18em] opacity-70 ${actionText}`}>04 · {t('result.action')}</h3>
                         <p className={`text-[15px] font-semibold leading-relaxed ${actionText}`}>{result.quickAction}</p>
-                        {result.mapUri && (
+                        {mapUrl && (
                             <a 
-                                href={result.mapUri} 
+                                href={mapUrl}
                                 target="_blank" 
                                 rel="noopener noreferrer"
                                 className={`inline-block mt-3 text-sm font-medium underline underline-offset-4 ${actionText} hover:opacity-80`}
@@ -361,7 +393,10 @@ function ResultPanel({ result, isOpen, onClose, onOpen, canReopen, fromHistory, 
                         )}
                     </div>
                 </div>
-                
+                <p className="text-xs leading-relaxed text-[var(--ll-text-sub)]">
+                  {source ? t('field.sampleNote') : t('field.aiNote')}{' '}
+                  {source && <a href={source} target="_blank" rel="noopener noreferrer" className="underline">{t('field.source')} ↗</a>}
+                </p>
               </div>
             </div>
         </div>

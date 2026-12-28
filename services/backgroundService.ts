@@ -1,112 +1,57 @@
-export interface ClientBackground {
-  imageUrl: string;
-  downloadLocation: string;
-  photographer: string;
-  photographerUrl: string;
-}
+import { areaName, backgroundPhoto, type BackgroundPhoto, type BackgroundQuery } from '../domain/background';
 
-const CACHE_PREFIX = 'lorelens_background_v2:';
-const LAST_KEY = 'lorelens_background_v2:last';
-const MAX_AGE = 24 * 60 * 60 * 1_000;
-const inFlight = new Map<string, Promise<ClientBackground | null>>();
+const pending = new Map<string, Promise<BackgroundPhoto | null>>();
+const cacheName = (request: BackgroundQuery) => 'lorelens_cover_v3:' + request.orientation;
 
-const STREET_LEVEL_LOCATION = /(?:\b(?:road|street|avenue|boulevard|lane|drive|highway|route)\b|[路街道街])/iu;
-
-export function backgroundQueriesForLocation(label?: string): string[] {
-  const parts = label
-    ?.split(/[,，،]/u)
-    .map((part) => part.trim())
-    .filter(Boolean) || [];
-  if (parts.length === 0) return ['world travel cityscape'];
-
-  const candidates: string[] = [];
-  const add = (locationParts: string[]) => {
-    if (locationParts.length === 0) return;
-    const query = `${locationParts.join(' ')} travel cityscape`;
-    if (!candidates.includes(query)) candidates.push(query);
+export function coverSchedule(now: Date, landscape: boolean, area?: string) {
+  // Use the viewer's clock, including local midnight and daylight saving changes.
+  const hour = now.getHours();
+  const next = new Date(now);
+  next.setHours([5, 12, 17, 20, 24].find(h => h > hour)!, 0, 0, 0);
+  const request: BackgroundQuery = {
+    query: areaName.safeParse(area).data || 'world',
+    timeBucket: hour < 5 || hour >= 20 ? 'night' : hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening',
+    orientation: landscape ? 'landscape' : 'portrait',
+    day: [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-'),
   };
-  add(parts);
-
-  const regionalParts = parts.filter((part) => !STREET_LEVEL_LOCATION.test(part));
-  add(regionalParts);
-  for (let index = 1; index < regionalParts.length; index += 1) {
-    add(regionalParts.slice(index));
-  }
-  candidates.push('world travel cityscape');
-  return [...new Set(candidates)];
+  return { request, next };
 }
 
-const storage = () => typeof localStorage !== 'undefined' ? localStorage : undefined;
-const keyFor = (query: string, timeBucket: string) => (
-  `${query.trim().toLocaleLowerCase('en-US')}::${timeBucket.trim().toLocaleLowerCase('en-US')}`
-);
-
-function read(key: string, allowStale = false): ClientBackground | null {
+export function getBackground(request: BackgroundQuery, fetchImpl: typeof fetch = fetch): Promise<BackgroundPhoto | null> {
+  const key = new URLSearchParams(request).toString();
+  const slot = cacheName(request);
+  // One URL and its credits per orientation for this tab. Never proxy or persist photo bytes.
   try {
-    const raw = storage()?.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { timestamp: number; data: ClientBackground };
-    if (!parsed.data?.imageUrl || (!allowStale && Date.now() - parsed.timestamp > MAX_AGE)) return null;
-    return parsed.data;
-  } catch {
-    return null;
-  }
-}
-
-function write(key: string, data: ClientBackground): void {
-  try {
-    const value = JSON.stringify({ timestamp: Date.now(), data });
-    storage()?.setItem(key, value);
-    storage()?.setItem(LAST_KEY, value);
-  } catch {
-    // Background caching is optional.
-  }
-}
-
-export function getBackground(
-  query: string | string[],
-  timeBucket: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<ClientBackground | null> {
-  const queries = (Array.isArray(query) ? query : [query])
-    .map((candidate) => candidate.trim())
-    .filter(Boolean);
-  const cacheKey = `${CACHE_PREFIX}${keyFor(queries.join(' || '), timeBucket)}`;
-  const cached = read(cacheKey);
-  if (cached) return Promise.resolve(cached);
-  const existing = inFlight.get(cacheKey);
-  if (existing) return existing;
-
-  const pending = (async () => {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return read(LAST_KEY, true);
-    try {
-      for (const candidate of queries) {
-        const params = new URLSearchParams({ query: candidate, timeBucket });
-        const response = await fetchImpl(`/api/background?${params}`);
-        if (response.status === 204) continue;
-        if (!response.ok) return read(LAST_KEY, true);
-        const payload = await response.json() as { data?: ClientBackground };
-        if (!payload.data?.imageUrl) continue;
-        write(cacheKey, payload.data);
-        return payload.data;
-      }
-      return read(LAST_KEY, true);
-    } catch {
-      return read(LAST_KEY, true);
+    const cached = JSON.parse(sessionStorage.getItem(slot) || 'null');
+    if (cached?.key === key) {
+      const photo = backgroundPhoto.safeParse(cached.photo);
+      if (photo.success) return Promise.resolve(photo.data);
     }
-  })().finally(() => inFlight.delete(cacheKey));
-
-  inFlight.set(cacheKey, pending);
-  return pending;
+  } catch { /* Storage is optional. */ }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve(null);
+  const hit = pending.get(key);
+  if (hit) return hit;
+  const task = (async () => {
+    try {
+      const response = await fetchImpl('/api/background?' + key, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok || response.status === 204) return null;
+      const photo = backgroundPhoto.safeParse((await response.json()).data);
+      if (!photo.success) return null;
+      try { sessionStorage.setItem(slot, JSON.stringify({ key, photo: photo.data })); } catch { /* optional */ }
+      return photo.data;
+    } catch {
+      return null;
+    }
+  })().finally(() => pending.delete(key));
+  pending.set(key, task);
+  return task;
 }
 
-export async function trackBackgroundDownload(
-  downloadLocation: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<void> {
+export async function trackBackgroundDownload(location: string, fetchImpl: typeof fetch = fetch): Promise<void> {
   await fetchImpl('/api/background/download', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ downloadLocation }),
+    body: JSON.stringify({ downloadLocation: location }),
+    keepalive: true,
   }).catch(() => undefined);
 }

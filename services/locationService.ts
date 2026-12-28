@@ -4,6 +4,11 @@ import {
 } from '../domain/model';
 
 export const LOCATION_CACHE_KEY = 'lorelens_location_v2';
+export type LocationIssue = 'denied' | 'timeout' | 'insecure' | 'unavailableShort';
+type DeviceLocation = LocationSnapshot & { issue?: LocationIssue };
+const unavailable = (now: () => number, issue?: LocationIssue): DeviceLocation => ({
+  source: 'none', approximate: true, capturedAt: now(), ...(issue && { issue }),
+});
 
 interface StorageLike {
   getItem(key: string): string | null;
@@ -45,25 +50,40 @@ function requestPosition(
   });
 }
 
-function readCached(storage: StorageLike): LocationSnapshot | undefined {
+function readCached(storage: StorageLike, now: number): LocationSnapshot | undefined {
   try {
     const raw = storage.getItem(LOCATION_CACHE_KEY);
     if (!raw) return undefined;
     const parsed = locationSnapshotSchema.safeParse(JSON.parse(raw));
     if (!parsed.success || parsed.data.lat === undefined || parsed.data.lng === undefined) return undefined;
+    if (now < parsed.data.capturedAt || now - parsed.data.capturedAt > 30 * 60_000) return undefined;
     return { ...parsed.data, source: 'cache', approximate: true };
   } catch {
     return undefined;
   }
 }
 
+const storeFix = (storage: StorageLike, snapshot: LocationSnapshot) => {
+  try { storage.setItem(LOCATION_CACHE_KEY, JSON.stringify(snapshot)); } catch { /* a position still works without storage */ }
+};
+
+function deviceStorage(): StorageLike {
+  try { return localStorage; } catch { return createMemoryStorage(); }
+}
+
+export function clearLocationCache() {
+  try { deviceStorage().removeItem?.(LOCATION_CACHE_KEY); } catch { /* storage may be blocked */ }
+}
+
 export async function resolveLocation({
   geolocation = typeof navigator !== 'undefined' ? navigator.geolocation : undefined,
-  storage = typeof localStorage !== 'undefined' ? localStorage : createMemoryStorage(),
+  storage = deviceStorage(),
   fetchImpl = fetch,
   now = Date.now,
   isOnline = typeof navigator === 'undefined' ? true : navigator.onLine,
-}: ResolveLocationOptions = {}): Promise<LocationSnapshot> {
+}: ResolveLocationOptions = {}): Promise<DeviceLocation> {
+  if (typeof window !== 'undefined' && window.isSecureContext === false) return unavailable(now, 'insecure');
+  let issue: LocationIssue | undefined;
   if (geolocation) {
     for (const [enableHighAccuracy, timeout] of [[true, 8_000], [false, 6_000]] as const) {
       try {
@@ -78,20 +98,25 @@ export async function resolveLocation({
           accuracy: position.coords.accuracy,
           source: 'gps',
           approximate: !enableHighAccuracy || position.coords.accuracy > 500,
-          capturedAt: now(),
+          capturedAt: position.timestamp || now(),
         });
-        storage.setItem(LOCATION_CACHE_KEY, JSON.stringify(snapshot));
+        storeFix(storage, snapshot);
         return snapshot;
-      } catch {
-        // Continue through the explicit fallback chain.
+      } catch (error) {
+        const code = (error as GeolocationPositionError)?.code;
+        if (code === 1) {
+          // A refusal applies to both accuracy modes. Don't substitute a cached or IP location.
+          return unavailable(now, 'denied');
+        }
+        issue = code === 3 ? 'timeout' : 'unavailableShort';
       }
     }
   }
 
-  const cached = readCached(storage);
+  const cached = readCached(storage, now());
   if (cached) return cached;
 
-  if (!isOnline) return { source: 'none', approximate: true, capturedAt: now() };
+  if (!isOnline) return unavailable(now, issue);
 
   try {
     const response = await fetchImpl('/api/location/ip', { signal: AbortSignal.timeout(5_000) });
@@ -100,7 +125,7 @@ export async function resolveLocation({
       const parsed = locationSnapshotSchema.safeParse(payload.data);
       if (parsed.success && parsed.data.lat !== undefined && parsed.data.lng !== undefined) {
         const snapshot = { ...parsed.data, source: 'ip' as const, approximate: true, capturedAt: now() };
-        storage.setItem(LOCATION_CACHE_KEY, JSON.stringify(snapshot));
+        storeFix(storage, snapshot);
         return snapshot;
       }
     }
@@ -108,7 +133,7 @@ export async function resolveLocation({
     // IP location is optional and must never create a console error or fake coordinates.
   }
 
-  return { source: 'none', approximate: true, capturedAt: now() };
+  return unavailable(now, issue);
 }
 
 export async function addLocationLabel(
@@ -128,8 +153,12 @@ export async function addLocationLabel(
       signal: AbortSignal.timeout(8_000),
     });
     if (!response.ok) return snapshot;
-    const payload = await response.json() as { data?: { label?: string } };
-    return payload.data?.label ? { ...snapshot, label: payload.data.label } : snapshot;
+    const payload = await response.json() as { data?: { label?: string; coverArea?: string } };
+    if (!payload.data?.label) return snapshot;
+    return {
+      ...snapshot, label: payload.data.label,
+      ...(snapshot.source !== 'exif' && payload.data.coverArea && { coverArea: payload.data.coverArea }),
+    };
   } catch {
     return snapshot;
   }

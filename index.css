@@ -1,6 +1,7 @@
 @import "@fontsource/jetbrains-mono/400.css";
 @import "@fontsource/jetbrains-mono/500.css";
 @import "tailwindcss";
+@import "./field.css";
 
 @theme {
   --font-sans: "Segoe UI Variable", "SF Pro Display", "Aptos", ui-sans-serif, system-ui, sans-serif;
@@ -252,9 +253,10 @@ button,
 
 .leaflet-control-attribution {
   font-family: var(--font-mono);
-  font-size: 8px !important;
+  font-size: 10px !important;
   letter-spacing: 0.02em;
 }
+.leaflet-control-attribution a {color: #e8f3fe !important; text-decoration: underline;}
 
 @keyframes ll-image-enter {
   from { opacity: 0; }

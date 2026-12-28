@@ -3,12 +3,26 @@ import { z } from 'zod';
 export const appLanguageSchema = z.enum(['en', 'zh', 'ja', 'ko', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ar']);
 export type AppLanguage = z.infer<typeof appLanguageSchema>;
 
+export const scanModeSchema = z.enum(['standard', 'deep']);
+export type ScanMode = z.infer<typeof scanModeSchema>;
+
+export const clueSchema = z.object({
+  label: z.string().trim().min(1).max(120),
+  detail: z.string().trim().min(1).max(600),
+  x: z.number().min(0).max(100),
+  y: z.number().min(0).max(100),
+});
+export const certaintySchema = z.enum(['identified', 'tentative', 'unclear']);
+
 export const decipherResultSchema = z.object({
   title: z.string().trim().min(1),
   essence: z.string().trim().min(1),
   mirrorInsight: z.string().trim().min(1),
   philosophy: z.string().trim().min(1),
   quickAction: z.string().trim().min(1),
+  clues: z.array(clueSchema).max(4).optional(),
+  certainty: certaintySchema.optional(),
+  caveat: z.string().trim().max(600).optional(),
   mapUri: z.string().url().optional(),
 });
 
@@ -16,8 +30,8 @@ export type DecipherResult = z.infer<typeof decipherResultSchema>;
 
 export const dailyRecapSchema = z.object({
   journal: z.string().trim().min(1),
-  score: z.number().int().min(0).max(100),
-  mood: z.string().trim().min(1),
+  score: z.number().int().min(0).max(100).optional(),
+  mood: z.string().trim().min(1).optional(),
   tags: z.array(z.string().trim().min(1)).min(1).max(8),
   philosophicalTake: z.string().trim().min(1),
   archetype: z.string().trim().min(1),
@@ -29,6 +43,7 @@ export const locationSnapshotSchema = z.object({
   lat: z.number().min(-90).max(90).optional(),
   lng: z.number().min(-180).max(180).optional(),
   label: z.string().trim().min(1).optional(),
+  coverArea: z.string().trim().min(1).max(70).optional(),
   accuracy: z.number().nonnegative().optional(),
   source: z.enum(['gps', 'exif', 'cache', 'ip', 'none']),
   approximate: z.boolean(),
@@ -53,6 +68,7 @@ export const analysisRecordSchema = z.object({
   image: z.string().optional(),
   thumbnail: z.string().optional(),
   language: appLanguageSchema,
+  mode: scanModeSchema.optional(),
   location: locationSnapshotSchema.optional(),
   result: decipherResultSchema.optional(),
   error: apiErrorSchema.optional(),

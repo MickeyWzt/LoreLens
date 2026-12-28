@@ -1,3 +1,4 @@
+import { clearSpeechCache } from '../services/speechService';
 import localforage from 'localforage';
 import { create } from 'zustand';
 import { z } from 'zod';
@@ -82,6 +83,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => {
           schemaVersion: 2,
           id: item.id,
           status: 'complete',
+          mode: previous?.mode,
           image: previous?.image,
           thumbnail: item.thumbnail,
           language: previous?.language || 'en',
@@ -91,14 +93,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => {
             approximate: false,
             capturedAt: item.timestamp,
           } : undefined),
-          result: {
-            title: item.title,
-            essence: item.essence,
-            mirrorInsight: item.mirrorInsight,
-            philosophy: item.philosophy,
-            quickAction: item.quickAction,
-            mapUri: item.mapUri,
-          },
+          result: item,
           createdAt: previous?.createdAt || item.timestamp,
           updatedAt: Date.now(),
         });
@@ -109,11 +104,13 @@ export const useHistoryStore = create<HistoryState>((set, get) => {
       try {
         const stored = await localforage.getItem(RECORDS_KEY);
         const parsed = recordListSchema.safeParse(stored);
-        if (parsed.success && parsed.data.length > 0) {
+        if (parsed.success) {
           set({ records: parsed.data, history: facade(parsed.data) });
           return;
         }
 
+        // An unreadable or newer database must not be replaced with an empty legacy import.
+        if (stored != null) return;
         const indexedLegacy = await localforage.getItem(LEGACY_KEY);
         const localLegacy = typeof localStorage !== 'undefined' ? localStorage.getItem(LEGACY_KEY) : null;
         const legacy = indexedLegacy ?? (localLegacy ? JSON.parse(localLegacy) : undefined);
@@ -129,6 +126,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => {
       }
     },
     clearHistory: async () => {
+      clearSpeechCache();
       set({ records: [], history: [] });
       await Promise.all([
         localforage.removeItem(RECORDS_KEY),

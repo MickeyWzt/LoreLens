@@ -1,14 +1,21 @@
 import { locationSnapshotSchema, type LocationSnapshot } from '../../domain/model';
+import { areaName } from '../../domain/background';
+import { ProxyAgent } from 'undici';
 
 interface LocationServiceOptions {
   ipLocationUrl?: string;
+  geocoderProxy?: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
 }
 
 interface ReverseResult {
   label: string;
+  coverArea?: string;
 }
+
+// Never derive the search from a street address, POI, GPS pair or EXIF label.
+const firstArea = (...values: unknown[]) => values.map(v => areaName.safeParse(v).data).find(Boolean);
 
 const CHINA_MUNICIPALITIES: Record<string, { en: string; zh: string }> = {
   'CN-BJ': { en: 'Beijing', zh: '北京' },
@@ -19,10 +26,13 @@ const CHINA_MUNICIPALITIES: Record<string, { en: string; zh: string }> = {
 
 export function createLocationService({
   ipLocationUrl,
+  geocoderProxy,
   fetchImpl = fetch,
   now = Date.now,
 }: LocationServiceOptions = {}) {
   const reverseCache = new Map<string, Promise<ReverseResult>>();
+  const dispatcher = geocoderProxy ? new ProxyAgent(geocoderProxy) : undefined;
+  let nextRequest = 0;
 
   return {
     reverse(lat: number, lng: number, language: string): Promise<ReverseResult> {
@@ -30,7 +40,13 @@ export function createLocationService({
       const existing = reverseCache.get(key);
       if (existing) return existing;
 
+      // The public Nominatim endpoint allows one request per second per application.
+      const at = now();
+      const delay = Math.max(0, nextRequest - at);
+      if (delay > 2000) return Promise.reject(Object.assign(new Error('Geocoder busy'), { status: 429 }));
+      nextRequest = at + delay + 1050;
       const pending = (async () => {
+        if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
         const url = new URL('https://nominatim.openstreetmap.org/reverse');
         url.search = new URLSearchParams({
           format: 'json',
@@ -41,8 +57,9 @@ export function createLocationService({
           'accept-language': language,
         }).toString();
         const response = await fetchImpl(url, {
-          headers: { 'User-Agent': 'LoreLens/7.14 (support@lorelens.org)' },
-          signal: AbortSignal.timeout(10_000),
+          headers: { 'User-Agent': 'LoreLens/8.0 (https://github.com/MickeyWzt/LoreLens)' },
+          ...(dispatcher && { dispatcher }),
+          signal: AbortSignal.timeout(5_000),
         });
         if (!response.ok) {
           throw Object.assign(new Error(`Reverse geocoding failed: ${response.status}`), {
@@ -64,7 +81,7 @@ export function createLocationService({
         const label = [...new Set([payload.name, city, region, country].filter(Boolean))].join(', ')
           || payload.display_name;
         if (!label) throw Object.assign(new Error('Reverse geocoding returned no label'), { status: 502 });
-        return { label };
+        return { label, coverArea: firstArea(municipality?.en, address.city, address.town, region, country) };
       })().catch((error) => {
         reverseCache.delete(key);
         throw error;
@@ -92,6 +109,7 @@ export function createLocationService({
         lat,
         lng,
         label: label || undefined,
+        coverArea: firstArea(payload.city, payload.regionName, payload.region, payload.country),
         source: 'ip',
         approximate: true,
         capturedAt: now(),

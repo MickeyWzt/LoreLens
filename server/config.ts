@@ -1,92 +1,21 @@
 import path from 'node:path';
 import dotenv from 'dotenv';
-import type { AppLanguage } from '../types';
+import { modelOr, type Model, type BudgetConfig } from './ai/budget';
 import type { TtsConfig } from './tts/service';
 
-export type VisionProviderName = 'qwen' | 'gemini';
-export type TextProviderName = 'qwen' | 'deepseek' | 'gemini';
-
-export interface ProviderConfig<TProvider extends string = string> {
-  provider: TProvider;
-  apiKey?: string;
-  model: string;
-  baseUrl?: string;
-}
-
 export interface AiConfig {
-  vision: ProviderConfig<VisionProviderName>;
-  visionFallback?: ProviderConfig<VisionProviderName>;
-  text: ProviderConfig<TextProviderName>;
-  textFallback?: ProviderConfig<TextProviderName>;
+  apiKey?: string;
+  vision: Model;
+  deep: Model;
+  recap: Model;
   timeoutMs: number;
+  budget: BudgetConfig;
 }
 
-export interface ServerConfig {
-  port: number;
-  nodeEnv: string;
-  trustProxyHops: number;
-  rateLimits: {
-    apiPerMinute: number;
-    aiPerDay: number;
-    ttsPerDay: number;
-  };
-  ai: AiConfig;
-  tts: TtsConfig;
-  unsplashAccessKey?: string;
-  ipLocationUrl?: string;
-  capabilities: { vision: boolean; text: boolean; tts: boolean; background: boolean; ipLocation: boolean };
-}
-
-const numberInRange = (value: string | undefined, fallback: number, min: number, max: number) => {
+const integer = (value: string | undefined, fallback: number, min: number, max: number) => {
   const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
 };
-
-const visionProvider = (value: string | undefined): VisionProviderName => (
-  value?.toLowerCase() === 'gemini' ? 'gemini' : 'qwen'
-);
-
-function textProvider(value: string | undefined): TextProviderName {
-  const name = value?.toLowerCase();
-  return name === 'qwen' || name === 'gemini' ? name : 'deepseek';
-}
-
-function qwenConfig(env: NodeJS.ProcessEnv, model?: string): ProviderConfig<'qwen'> {
-  return {
-    provider: 'qwen',
-    apiKey: env.QWEN_API_KEY || env.DASHSCOPE_API_KEY,
-    model: model || 'qwen3.8-flash',
-    baseUrl: env.QWEN_BASE_URL || 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  };
-}
-
-function visionConfig(provider: VisionProviderName, env: NodeJS.ProcessEnv) {
-  if (provider === 'gemini') {
-    return {
-      provider,
-      apiKey: env.GEMINI_API_KEY || env.API_KEY,
-      model: env.GEMINI_VISION_MODEL || 'gemini-2.5-flash',
-    };
-  }
-  return qwenConfig(env, env.QWEN_VISION_MODEL);
-}
-
-function textConfig(provider: TextProviderName, env: NodeJS.ProcessEnv) {
-  if (provider === 'qwen') return qwenConfig(env, env.QWEN_TEXT_MODEL);
-  if (provider === 'gemini') {
-    return {
-      provider,
-      apiKey: env.GEMINI_API_KEY || env.API_KEY,
-      model: env.GEMINI_TEXT_MODEL || 'gemini-2.5-flash',
-    };
-  }
-  return {
-    provider,
-    apiKey: env.DEEPSEEK_API_KEY,
-    model: env.DEEPSEEK_TEXT_MODEL || 'deepseek-chat',
-    baseUrl: env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com/v1',
-  };
-}
 
 export function loadEnvironment(cwd = process.cwd()): void {
   dotenv.config({
@@ -96,75 +25,56 @@ export function loadEnvironment(cwd = process.cwd()): void {
   });
 }
 
-export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const selectedVision = visionProvider(env.VISION_PROVIDER);
-  const selectedText = textProvider(env.TEXT_PROVIDER || (env.DEEPSEEK_API_KEY ? 'deepseek' : 'qwen'));
-  const vision = visionConfig(selectedVision, env);
-  const text = textConfig(selectedText, env);
-  const requestedVisionFallback = env.VISION_FALLBACK_PROVIDER
-    ? visionProvider(env.VISION_FALLBACK_PROVIDER)
-    : 'gemini';
-  const requestedTextFallback = env.TEXT_FALLBACK_PROVIDER
-    ? textProvider(env.TEXT_FALLBACK_PROVIDER)
-    : 'gemini';
-  const candidateVisionFallback = visionConfig(requestedVisionFallback, env);
-  const candidateTextFallback = textConfig(requestedTextFallback, env);
-  const visionFallback = candidateVisionFallback.provider !== vision.provider
-    && candidateVisionFallback.apiKey
-    ? candidateVisionFallback
-    : undefined;
-  const textFallback = candidateTextFallback.provider !== text.provider
-    && candidateTextFallback.apiKey
-    ? candidateTextFallback
-    : undefined;
-  const mimoVoices: Partial<Record<AppLanguage, string>> = {
-    zh: env.MIMO_TTS_VOICE_ZH || '茉莉',
-    en: env.MIMO_TTS_VOICE_EN || 'Mia',
+export function readServerConfig(env: NodeJS.ProcessEnv = process.env) {
+  const apiKey = env.OPENAI_API_KEY?.trim();
+  const unsplashAccessKey = env.UNSPLASH_ACCESS_KEY?.trim();
+  const budget = Number(env.OPENAI_MONTHLY_BUDGET_USD ?? 90);
+  if (!Number.isFinite(budget) || budget < 0 || budget > 100000) throw new Error('Invalid OpenAI budget');
+  const ai: AiConfig = {
+    apiKey,
+    vision: modelOr(env.OPENAI_VISION_MODEL, 'gpt-6.1-terra'),
+    deep: modelOr(env.OPENAI_DEEP_MODEL, 'gpt-6.2-sol'),
+    recap: modelOr(env.OPENAI_RECAP_MODEL, 'gpt-6-luna'),
+    timeoutMs: integer(env.AI_TIMEOUT_MS, 90000, 1000, 120000),
+    budget: {
+      usd: budget,
+      resetDay: integer(env.OPENAI_RESET_DAY_UTC, 2, 1, 28),
+      directory: env.OPENAI_USAGE_DIR || '.usage',
+    },
   };
-
+  // A legacy provider key alone never opts an installation into cloud narration.
+  const region = env.AZURE_SPEECH_REGION?.trim().toLowerCase();
+  const tts: TtsConfig = {
+    mimoKey: env.MIMO_TTS_ENABLED === 'true' ? env.MIMO_API_KEY?.trim() : undefined,
+    azure: env.AZURE_SPEECH_F0_ENABLED === 'true' && env.AZURE_SPEECH_KEY?.trim() && region && /^[a-z0-9]{2,40}$/.test(region)
+      ? { key: env.AZURE_SPEECH_KEY.trim(), region } : undefined,
+    timeoutMs: integer(env.TTS_TIMEOUT_MS, 30000, 1000, 120000),
+  };
   return {
-    port: numberInRange(env.PORT, 3000, 1, 65_535),
+    port: integer(env.PORT, 3000, 1, 65535),
+    host: env.HOST || (env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'),
     nodeEnv: env.NODE_ENV || 'development',
-    trustProxyHops: numberInRange(env.TRUST_PROXY_HOPS, 0, 0, 10),
+    trustProxyHops: integer(env.TRUST_PROXY_HOPS, 0, 0, 10),
     rateLimits: {
-      apiPerMinute: numberInRange(env.API_RATE_LIMIT_PER_MINUTE, 120, 1, 10_000),
-      aiPerDay: numberInRange(env.AI_RATE_LIMIT_PER_DAY, 30, 1, 10_000),
-      ttsPerDay: numberInRange(env.TTS_RATE_LIMIT_PER_DAY, 100, 1, 100_000),
+      apiPerMinute: integer(env.API_RATE_LIMIT_PER_MINUTE, 120, 1, 10000),
+      aiPerDay: integer(env.AI_RATE_LIMIT_PER_DAY, 30, 1, 10000),
+      ttsPerDay: integer(env.TTS_RATE_LIMIT_PER_DAY, 100, 1, 100000),
     },
-    ai: {
-      vision,
-      visionFallback,
-      text,
-      textFallback,
-      timeoutMs: numberInRange(env.AI_TIMEOUT_MS, 30_000, 1_000, 120_000),
-    },
-    tts: {
-      mimo: {
-        apiKey: env.MIMO_API_KEY,
-        model: env.MIMO_TTS_MODEL || 'mimo-v2.5-tts',
-        baseUrl: env.MIMO_BASE_URL || 'https://api.xiaomimimo.com/v1',
-        timeoutMs: numberInRange(env.MIMO_TTS_TIMEOUT_MS, 30_000, 1_000, 120_000),
-        voices: mimoVoices,
-      },
-      qwen: {
-        apiKey: env.QWEN_TTS_API_KEY || env.QWEN_API_KEY || env.DASHSCOPE_API_KEY,
-        model: env.QWEN_TTS_MODEL || 'qwen3-tts-flash',
-        baseUrl: env.QWEN_TTS_BASE_URL || 'https://dashscope.aliyuncs.com/api/v1',
-        timeoutMs: numberInRange(env.QWEN_TTS_TIMEOUT_MS, 30_000, 1_000, 120_000),
-        voice: env.QWEN_TTS_VOICE || 'Cherry',
-      },
-    },
-    unsplashAccessKey: env.UNSPLASH_ACCESS_KEY,
+    ai, tts,
+    unsplashAccessKey,
+    geocoderProxy: env.NOMINATIM_PROXY?.trim() || undefined,
     ipLocationUrl: env.IP_LOCATION_URL,
     capabilities: {
-      vision: Boolean(vision.apiKey),
-      text: Boolean(text.apiKey),
-      tts: Boolean(env.MIMO_API_KEY || env.QWEN_TTS_API_KEY || env.QWEN_API_KEY || env.DASHSCOPE_API_KEY),
-      background: Boolean(env.UNSPLASH_ACCESS_KEY),
+      vision: Boolean(apiKey), text: Boolean(apiKey),
+      tts: Boolean(tts.mimoKey || tts.azure),
+      mimo: Boolean(tts.mimoKey), azure: Boolean(tts.azure),
+      background: Boolean(unsplashAccessKey),
       ipLocation: Boolean(env.IP_LOCATION_URL),
     },
   };
 }
+
+export type ServerConfig = ReturnType<typeof readServerConfig>;
 
 export function loadServerConfig(cwd = process.cwd()): ServerConfig {
   loadEnvironment(cwd);

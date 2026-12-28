@@ -33,5 +33,3 @@ jobs:
 
     - name: Run production build
       run: npm run build
-      env:
-        GEMINI_API_KEY: "dummy-key-for-build-step-validation"

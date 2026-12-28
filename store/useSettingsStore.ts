@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { AppTheme, AppFontSize, AppLanguage, AppAccentColor } from '../types';
+import { appLanguageSchema } from '../domain/model';
 import { normalizePaletteId } from '../utils/palettes';
 
 export const SETTINGS_KEY = 'lorelens_settings_v2';
@@ -42,8 +43,14 @@ const settingsStorage = () => {
 };
 
 interface SettingsState {
+  cover?: 'original' | 'hall' | 'pagoda';
+  setCover: (cover: NonNullable<SettingsState['cover']>) => void;
   saveToGallery: boolean;
   readAloudEnabled: boolean;
+  voices: Partial<Record<AppLanguage, string>>;
+  speechRate: number;
+  setVoice: (language: AppLanguage, voice: string) => void;
+  setSpeechRate: (rate: number) => void;
   theme: AppTheme;
   fontSize: AppFontSize;
   language: AppLanguage;
@@ -64,11 +71,16 @@ interface SettingsState {
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set) => ({
+      setCover: cover => set({ cover }),
       saveToGallery: false,
-      readAloudEnabled: false,
+      readAloudEnabled: true,
+      voices: {},
+      speechRate: 1,
+      setVoice: (lang, voice) => set(state => ({ voices: { ...state.voices, [lang]: voice } })),
+      setSpeechRate: (speechRate) => set({ speechRate }),
       theme: 'dark',
       fontSize: 'medium',
-      language: 'en',
+      language: appLanguageSchema.safeParse(globalThis.navigator?.language?.split('-')[0]).data || 'en',
       accentColor: 'archive',
       reduceMotion: false,
       locationEnabled: true,

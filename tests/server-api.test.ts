@@ -115,7 +115,34 @@ describe('server API', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(decipher).toHaveBeenCalledWith(expect.objectContaining({ location }));
+    expect(decipher).toHaveBeenCalledWith(expect.objectContaining({ location }), expect.any(AbortSignal));
+  });
+
+  test('blocks arbitrary modes and keeps client-chosen model names out of the upstream adapter', async () => {
+    const { createApiApp } = await import('../server/app');
+    const decipher = vi.fn().mockResolvedValue({ title: 'Gate', essence: 'Door', mirrorInsight: 'Red',
+      philosophy: 'Stone', quickAction: 'Look up' });
+    const app = createApiApp({ ai: { decipher, recap: vi.fn() },
+      background: { getBackground: vi.fn(), trackDownload: vi.fn() },
+      capabilities: { vision: true, text: true, background: false } });
+    const photo = { base64Image: 'data:image/jpeg;base64,YQ==', language: 'en' };
+    await request(app).post('/api/ai/decipher').send({ ...photo, mode: 'other' }).expect(400);
+    await request(app).post('/api/ai/decipher').send({ ...photo, mode: 'deep', model: 'untrusted' })
+      .expect('cache-control', 'no-store').expect(200);
+    expect(decipher).toHaveBeenCalledExactlyOnceWith({ ...photo, mode: 'deep' }, expect.any(AbortSignal));
+  });
+
+  test('strips photos, IDs and location from journal entries before inference', async () => {
+    const { createApiApp } = await import('../server/app');
+    const recap = vi.fn().mockResolvedValue({ journal: 'Journal', archetype: 'Gate', tags: ['gate'], philosophicalTake: 'Why?' });
+    const app = createApiApp({ ai: { decipher: vi.fn(), recap },
+      background: { getBackground: vi.fn(), trackDownload: vi.fn() },
+      capabilities: { vision: true, text: true, background: false } });
+    const record = { title: 'Gate', essence: 'Arched', certainty: 'tentative' };
+    await request(app).post('/api/ai/recap').send({ language: 'en', records: [
+      { ...record, id: 'private', image: 'one', thumbnail: 'two', location: { lat: 42, lng: -80 } },
+    ] }).expect('cache-control', 'no-store').expect(200);
+    expect(recap).toHaveBeenCalledExactlyOnceWith({ language: 'en', records: [record] }, expect.any(AbortSignal));
   });
 
   test('returns no-content instead of an error when backgrounds are not configured', async () => {
@@ -146,8 +173,7 @@ describe('server API', () => {
     const response = await request(app).get('/api/health');
     const policy = response.headers['content-security-policy'];
 
-    expect(policy).toContain('https://a.basemaps.cartocdn.com');
-    expect(policy).toContain('https://d.basemaps.cartocdn.com');
+    expect(policy).toContain('https://tile.openstreetmap.org');
     expect(policy).toContain('https://images.unsplash.com');
     expect(policy).toContain("connect-src 'self' https://images.unsplash.com");
   });
@@ -206,7 +232,7 @@ describe('server API', () => {
     expect(response.status).toBe(200);
     expect(response.headers['content-type']).toContain('audio/wav');
     expect(response.headers['cache-control']).toBe('no-store');
-    expect(synthesize).toHaveBeenCalledWith('Welcome to LoreLens.', 'en');
+    expect(synthesize).toHaveBeenCalledWith('Welcome to LoreLens.', 'en', undefined, expect.any(AbortSignal));
   });
 
   test('returns a structured error when cloud speech is not configured', async () => {

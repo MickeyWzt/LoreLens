@@ -3,8 +3,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HistoryItem, DailyRecapResult } from '../types';
 import { IconChevronDown, IconJournal } from './Icons';
-import { decipherImage, generateDailyRecap } from '../services/aiService';
+import { ApiClientError, decipherImage, generateDailyRecap } from '../services/aiService';
 import type { ApiError, AnalysisRecordV2 } from '../types';
+import { clearSpeechCache } from '../services/speechService';
 import { localizeApiError } from '../services/errorMessages';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useHistoryStore } from '../store/useHistoryStore';
@@ -21,10 +22,11 @@ interface HistoryViewProps {
 // --- Visual Components ---
 
 // 1. Resonance Fractal: A dynamic, math-y geometric shape
-const ResonanceFractal = ({ score, isDark }: { score: number, isDark: boolean }) => {
+const ResonanceFractal = ({ count, isDark }: { count: number, isDark: boolean }) => {
+    const { t } = useTranslation();
     const { accentColor } = useSettingsStore();
 
-    // Generate polygon points based on score
+    // Generate polygon points
     const sides = 7;
     const radius = 60;
     const center = 80; // viewBox 160x160
@@ -40,9 +42,8 @@ const ResonanceFractal = ({ score, isDark }: { score: number, isDark: boolean })
         return points;
     };
 
-    // Calculate intensity based on score
-    const scale = 0.5 + (score / 200); // 0.5 to 1.0
-    const dash = score > 90 ? "none" : "2,2";
+    const scale = 0.5 + Math.min(10, count) / 20;
+    const dash = count >= 10 ? "none" : "2,2";
 
     const palette = getPaletteThemeColors(accentColor, isDark ? 'dark' : 'light');
     const mainColor = palette.accent;
@@ -66,7 +67,7 @@ const ResonanceFractal = ({ score, isDark }: { score: number, isDark: boolean })
                     opacity="0.3" 
                 />
                 
-                {/* Layer 2: Score Shape (Rotated) */}
+                {/* Layer 2: Discovery Shape (Rotated) */}
                 <polygon 
                     points={getPolygonPoints(radius * scale, 0.4)} 
                     fill={mainColor}
@@ -85,10 +86,10 @@ const ResonanceFractal = ({ score, isDark }: { score: number, isDark: boolean })
                 })}
             </svg>
             
-            {/* Score Text */}
+            {/* Discovery count */}
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="font-mono text-3xl font-bold text-[var(--ll-text)]">{score}</span>
-                <span className="text-[10px] tracking-widest uppercase opacity-50">RES</span>
+                <span className="font-mono text-3xl font-bold text-[var(--ll-text)]">{count}</span>
+                <span className="text-[10px] tracking-widest uppercase opacity-50">{t('home.today')}</span>
             </div>
         </div>
     );
@@ -149,8 +150,8 @@ const AxisMap = ({ items, onSelect, isDark }: { items: HistoryItem[], onSelect: 
 
 export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onShowNotification }) => {
   const { t } = useTranslation();
-  const { theme, language, accentColor } = useSettingsStore();
-  const { history, records, setHistory, updateRecord } = useHistoryStore();
+  const { theme, language, accentColor, locationEnabled } = useSettingsStore();
+  const { history, records, setHistory, updateRecord, setRecords } = useHistoryStore();
   const isDark = theme === 'dark';
 
   // Deletion and checkbox states
@@ -166,7 +167,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
   const header = useRef<HTMLDivElement>(null);
   const recapModal = useRef<HTMLDivElement>(null);
   const recapRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => { recapRequest.current?.abort(); }, []);
+  const retryRequest = useRef<AbortController | null>(null);
+  const [retrying, setRetrying] = useState<string | null>(null);
+  const [confirmRemoval, setConfirmRemoval] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  useEffect(() => () => {
+    recapRequest.current?.abort();
+    retryRequest.current?.abort();
+  }, []);
 
   // The same persisted ID can occupy either the pending row or the completed row.
   const changeList = (update: () => void, keyboard = false, focus?: () => HTMLElement | null | undefined) => {
@@ -196,18 +204,32 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
 
   const edit = (enabled: boolean, keyboard: boolean) => changeList(() => {
     setIsEditMode(enabled);
+    setQuery('');
     setSelectedIds([]);
   }, keyboard, () => header.current?.querySelector<HTMLElement>(enabled ? '[data-select-all]' : '[data-manage]'));
 
   const actionableRecords = records.filter((record) => record.status !== 'complete');
 
+  const byId = new Map(records.map(record => [record.id, record]));
+  const term = query.trim().toLocaleLowerCase();
+  const shownItems = !term ? history : history.filter(item => [
+    item.title, item.essence, byId.get(item.id)?.location?.label,
+    ...(item.clues?.flatMap(clue => [clue.label, clue.detail]) ?? []),
+  ].join(' ').toLocaleLowerCase().includes(term));
+
   const retryRecord = async (record: AnalysisRecordV2) => {
+    if (retryRequest.current) return;
+    setConfirmRemoval(null);
     if (!record.image || !navigator.onLine) {
       onShowNotification?.(t('errors.offlineRetry'));
       return;
     }
+    const controller = new AbortController();
+    retryRequest.current = controller;
+    setRetrying(record.id);
     try {
-      const result = await decipherImage(record.image, record.location, record.language);
+      const result = await decipherImage(record.image, locationEnabled ? record.location : undefined, record.language, controller.signal, record.mode);
+      if (controller.signal.aborted) return;
       changeList(() => updateRecord(record.id, {
         status: 'complete',
         result,
@@ -216,6 +238,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
       }));
       onShowNotification?.(t('history.retrySuccess'));
     } catch (error) {
+      if (controller.signal.aborted) return;
       const details: ApiError = error && typeof error === 'object' && 'details' in error
         ? (error as { details: ApiError }).details
         : {
@@ -226,6 +249,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
           };
       updateRecord(record.id, { status: 'failed', error: details, updatedAt: Date.now() });
       onShowNotification?.(localizeApiError(details, t));
+    } finally {
+      retryRequest.current = null;
+      if (!controller.signal.aborted) setRetrying(null);
     }
   };
 
@@ -249,6 +275,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
     const survivors = history.filter(item => !selectedIds.includes(item.id));
     const next = survivors[Math.min(firstRemoved, survivors.length - 1)];
     changeList(() => {
+      clearSpeechCache();
       setHistory(survivors);
       setSelectedIds([]);
       setIsEditMode(false);
@@ -283,7 +310,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
     const items = history.filter(item => {
         const itemDate = new Date(item.timestamp).setHours(0, 0, 0, 0);
         return itemDate === today;
-    });
+    }).sort((a, b) => b.timestamp - a.timestamp).slice(0, 100);
 
     if (items.length === 0) {
         onShowNotification?.(t('history.noItemsToday'));
@@ -315,10 +342,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
         recapModal.current?.querySelector('h2')?.focus({ preventScroll: true });
         return modalParts();
       }, keyboard);
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return;
       closeRecap(keyboard);
-      onShowNotification?.(t('history.journalFailed'));
+      onShowNotification?.(error instanceof ApiClientError ? localizeApiError(error.details, t) : t('history.journalFailed'));
     }
   };
 
@@ -345,7 +372,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                 </div>
             ) : (
                 <div className="min-w-0">
-                  <p className={`font-mono text-[9px] uppercase tracking-[0.2em] ${subTextClass}`}>LoreLens · 7.14</p>
+                  <p className={`font-mono text-[9px] uppercase tracking-[0.2em] ${subTextClass}`}>LoreLens · 8.0</p>
                   <h1 className="mt-0.5 font-serif text-3xl leading-none tracking-[-0.03em]">{t('history.title')}</h1>
                 </div>
             )}
@@ -408,25 +435,40 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                 )}
             </div>
           </div>
+          {!isEditMode && history.length > 0 && (
+            <input type="search" placeholder={t('field.search')} aria-label={t('field.search')}
+              value={query} onChange={event => setQuery(event.target.value)}
+              className="mx-auto mt-3 block w-full max-w-lg rounded-2xl border border-[var(--ll-border)] bg-[var(--ll-surface-soft)] px-4 py-2 text-base placeholder:text-[var(--ll-text-muted)]" />
+          )}
         </div>
 
         {/* List Content */}
         <div ref={list} inert={showRecap} className="flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-lg space-y-3 px-5 py-5">
-            {actionableRecords.map((record) => (
+            {!term && !isEditMode && actionableRecords.map((record) => (
                 <div key={record.id} data-list-id={record.id} className={`flex gap-4 rounded-[1.4rem] border p-4 ${itemBgClass}`}>
                     <div data-record-thumbnail className="h-18 w-18 shrink-0 overflow-hidden rounded-[1rem] bg-gray-800">
                         {record.thumbnail && <img src={record.thumbnail} alt="" className="w-full h-full object-cover" />}
                     </div>
                     <div data-record-copy className="flex-1 min-w-0">
                         <p className="font-medium">{record.status === 'pending' ? t('history.pending') : t('history.failed')}</p>
-                        <p className={`text-xs mt-1 ${subTextClass}`}>{record.error?.message || t('history.pendingHint')}</p>
+                        <p className={`text-xs mt-1 ${subTextClass}`}>{record.error ? localizeApiError(record.error, t) : t('history.pendingHint')}</p>
                         <button
                             type="button"
+                            disabled={!!retrying || !record.image}
                             onClick={() => void retryRecord(record)}
                             className={`mt-3 px-4 py-2 rounded-full text-sm border ${accent.lightBg} ${accent.text} ${accent.border}`}
                         >
-                            {t('common.retry')}
+                            {retrying === record.id ? t('scan.deciphering') : t('common.retry')}
+                        </button>
+                        <button type="button" disabled={retrying === record.id}
+                            className="ms-2 px-2 py-2 text-xs underline underline-offset-4"
+                            onClick={() => {
+                              if (confirmRemoval !== record.id) return setConfirmRemoval(record.id);
+                              changeList(() => setRecords(rows => rows.filter(row => row.id !== record.id)));
+                              setConfirmRemoval(null);
+                            }}>
+                            {t(confirmRemoval === record.id ? 'settings.confirmClear' : 'field.remove')}
                         </button>
                     </div>
                 </div>
@@ -438,9 +480,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                     <p className="mt-3 max-w-xs text-sm leading-relaxed opacity-65">{t('history.emptySub')}</p>
                 </div>
             ) : (
-                history.map((item) => {
+                term && !shownItems.length ? <p role="status" className="py-10 text-center">{t('field.noMatch')}</p> :
+                shownItems.map((item) => {
                     const isSelected = selectedIds.includes(item.id);
-                    const sourceRecord = records.find((record) => record.id === item.id);
+                    const sourceRecord = byId.get(item.id);
                     return (
                         <div 
                             key={item.id}
@@ -586,7 +629,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                              {/* --- SECTION 1: Resonance (Philosophy) --- */}
                              <div className="relative z-10 p-8 pb-4 flex flex-col items-center text-center mt-8 sm:mt-0">
                                  <div className="mt-8 mb-6">
-                                     <ResonanceFractal score={recapData.score} isDark={isDark} />
+                                     <ResonanceFractal count={todayItems.length} isDark={isDark} />
                                  </div>
                                  
                                   <h2 tabIndex={-1} className="outline-none mb-2 bg-clip-text font-serif text-2xl italic tracking-wide text-transparent" style={{ backgroundImage: 'linear-gradient(90deg, var(--ll-accent), var(--ll-text), var(--ll-accent))' }}>
@@ -618,12 +661,12 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ onSelect, onClose, onS
                                      </div>
                                      
                                      {/* Journal Text */}
-                                     <p className="mb-8 border-s border-[var(--ll-border)] ps-4 font-serif text-base italic leading-loose text-[var(--ll-text-sub)]">
+                                     <p className="mb-8 whitespace-pre-line border-s border-[var(--ll-border)] ps-4 font-serif text-base italic leading-loose text-[var(--ll-text-sub)]">
                                          "{recapData.journal}"
                                      </p>
 
                                      {/* Axis Map Component */}
-                                     <AxisMap items={todayItems} onSelect={(item) => {/* Maybe preview image larger? */}} isDark={isDark} />
+                                     <AxisMap items={todayItems} onSelect={onSelect} isDark={isDark} />
 
                                      {/* Footer / Share Hint */}
                                      <div className="mt-12 flex justify-center opacity-40">

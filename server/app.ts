@@ -6,48 +6,52 @@ import { z } from 'zod';
 import {
   appLanguageSchema,
   locationSnapshotSchema,
+  scanModeSchema,
   parseDailyRecap,
   parseDecipherResult,
   type DailyRecapResult,
   type DecipherResult,
 } from '../domain/model';
+import { observationSchema } from './ai/providers';
 import { isRetryableProviderError } from './ai/errors';
-import type { BackgroundResult } from './background/service';
+import type { BackgroundService } from './background/service';
+import { backgroundQuery, downloadLocation } from '../domain/background';
 import type { LocationService } from './location/service';
 import type { TtsService } from './tts/service';
 
 const decipherRequestSchema = z.object({
-  base64Image: z.string().startsWith('data:image/').max(10 * 1024 * 1024),
+  base64Image: z.string().max(10 * 1024 * 1024).regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/),
+  mode: scanModeSchema.optional(),
   language: appLanguageSchema,
   locationLabel: z.string().trim().max(200).optional(),
-  location: locationSnapshotSchema.optional(),
+  location: locationSnapshotSchema.extend({ label: z.string().trim().max(200).optional() }).optional(),
 });
 
 const recapRequestSchema = z.object({
   language: appLanguageSchema,
-  records: z.array(z.unknown()).min(1).max(100),
+  records: z.array(observationSchema).min(1).max(100),
 });
 
 const speechRequestSchema = z.object({
-  text: z.string().trim().min(1).max(5_000),
+  text: z.string().trim().min(1).max(3000),
+  voice: z.string().trim().max(100).optional(),
   language: appLanguageSchema,
 });
 
 interface ApiDependencies {
   ai: {
-    decipher(input: z.infer<typeof decipherRequestSchema>): Promise<DecipherResult>;
-    recap(input: z.infer<typeof recapRequestSchema>): Promise<DailyRecapResult>;
+    decipher(input: z.infer<typeof decipherRequestSchema>, signal?: AbortSignal): Promise<DecipherResult>;
+    recap(input: z.infer<typeof recapRequestSchema>, signal?: AbortSignal): Promise<DailyRecapResult>;
   };
-  background: {
-    getBackground(query: string, timeBucket: string): Promise<BackgroundResult | null>;
-    trackDownload(downloadLocation: string): Promise<void>;
-  };
+  background: BackgroundService;
   location?: LocationService;
   tts?: TtsService;
   capabilities: {
     vision: boolean;
     text: boolean;
     tts?: boolean;
+    mimo?: boolean;
+    azure?: boolean;
     background: boolean;
     ipLocation?: boolean;
   };
@@ -66,6 +70,15 @@ const asyncRoute = (handler: AsyncHandler) => (
   response: Response,
   next: NextFunction,
 ) => void handler(request, response, next).catch(next);
+
+function clientSignal(response: Response) {
+  const controller = new AbortController();
+  response.once('close', () => {
+    if (!response.writableEnded) controller.abort();
+  });
+  response.setHeader('cache-control', 'no-store');
+  return controller.signal;
+}
 
 function sendError(
   response: Response,
@@ -97,20 +110,14 @@ export function createApiApp(dependencies: ApiDependencies) {
         connectSrc: [
           "'self'",
           'https://images.unsplash.com',
-          'https://a.basemaps.cartocdn.com',
-          'https://b.basemaps.cartocdn.com',
-          'https://c.basemaps.cartocdn.com',
-          'https://d.basemaps.cartocdn.com',
+          'https://tile.openstreetmap.org',
         ],
         imgSrc: [
           "'self'",
           'data:',
           'blob:',
           'https://images.unsplash.com',
-          'https://a.basemaps.cartocdn.com',
-          'https://b.basemaps.cartocdn.com',
-          'https://c.basemaps.cartocdn.com',
-          'https://d.basemaps.cartocdn.com',
+          'https://tile.openstreetmap.org',
         ],
         mediaSrc: ["'self'", 'blob:'],
       },
@@ -171,6 +178,7 @@ export function createApiApp(dependencies: ApiDependencies) {
   }));
 
   app.get('/api/health', (_request, response) => {
+    response.setHeader('cache-control', 'no-store');
     response.json({ ok: true, capabilities: dependencies.capabilities });
   });
 
@@ -184,7 +192,7 @@ export function createApiApp(dependencies: ApiDependencies) {
       sendError(response, 503, 'VISION_NOT_CONFIGURED', 'Image analysis is not configured.', false);
       return;
     }
-    const result = parseDecipherResult(await dependencies.ai.decipher(parsed.data));
+    const result = parseDecipherResult(await dependencies.ai.decipher(parsed.data, clientSignal(response)));
     response.json({ data: result, requestId: response.locals.requestId });
   }));
 
@@ -198,7 +206,7 @@ export function createApiApp(dependencies: ApiDependencies) {
       sendError(response, 503, 'TEXT_NOT_CONFIGURED', 'Text summaries are not configured.', false);
       return;
     }
-    const result = parseDailyRecap(await dependencies.ai.recap(parsed.data));
+    const result = parseDailyRecap(await dependencies.ai.recap(parsed.data, clientSignal(response)));
     response.json({ data: result, requestId: response.locals.requestId });
   }));
 
@@ -212,21 +220,23 @@ export function createApiApp(dependencies: ApiDependencies) {
       sendError(response, 503, 'TTS_NOT_CONFIGURED', 'Cloud read aloud is not configured.', false);
       return;
     }
-    const result = await dependencies.tts.synthesize(parsed.data.text, parsed.data.language);
+    const result = await dependencies.tts.synthesize(parsed.data.text, parsed.data.language, parsed.data.voice, clientSignal(response));
     response.setHeader('cache-control', 'no-store');
     response.type(result.contentType).send(result.audio);
   }));
 
+  app.use('/api/background', rateLimit({
+    windowMs: 60_000, limit: 24, standardHeaders: 'draft-8', legacyHeaders: false,
+    handler: limited('Please wait before requesting another cover.'),
+  }));
   app.get('/api/background', asyncRoute(async (request, response) => {
-    const query = typeof request.query.query === 'string' ? request.query.query.trim() : '';
-    const timeBucket = typeof request.query.timeBucket === 'string'
-      ? request.query.timeBucket.trim()
-      : '';
-    if (!query || !timeBucket) {
-      sendError(response, 400, 'VALIDATION_ERROR', 'A location and time bucket are required.', false);
+    response.setHeader('cache-control', 'private, no-store');
+    const parsed = backgroundQuery.safeParse(request.query);
+    if (!parsed.success) {
+      sendError(response, 400, 'VALIDATION_ERROR', 'Invalid cover parameters.', false);
       return;
     }
-    const result = await dependencies.background.getBackground(query, timeBucket);
+    const result = await dependencies.background.getBackground(parsed.data);
     if (!result) {
       response.status(204).end();
       return;
@@ -235,7 +245,7 @@ export function createApiApp(dependencies: ApiDependencies) {
   }));
 
   app.post('/api/background/download', asyncRoute(async (request, response) => {
-    const parsed = z.object({ downloadLocation: z.string().url() }).safeParse(request.body);
+    const parsed = z.object({ downloadLocation }).safeParse(request.body);
     if (!parsed.success) {
       sendError(response, 400, 'VALIDATION_ERROR', 'The download location is invalid.', false);
       return;
@@ -245,10 +255,12 @@ export function createApiApp(dependencies: ApiDependencies) {
   }));
 
   app.get('/api/location/reverse', asyncRoute(async (request, response) => {
+    response.setHeader('cache-control', 'private, no-store');
     const lat = Number(request.query.lat);
     const lng = Number(request.query.lng);
     const language = typeof request.query.language === 'string' ? request.query.language : 'en';
-    if (!dependencies.location || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    if (!dependencies.location || !Number.isFinite(lat) || !Number.isFinite(lng)
+      || Math.abs(lat) > 90 || Math.abs(lng) > 180 || !appLanguageSchema.safeParse(language).success) {
       sendError(response, 400, 'VALIDATION_ERROR', 'Valid coordinates are required.', false);
       return;
     }
@@ -270,6 +282,7 @@ export function createApiApp(dependencies: ApiDependencies) {
   }));
 
   app.use((error: unknown, _request: Request, response: Response, _next: NextFunction) => {
+    if (response.destroyed) return;
     if (error instanceof z.ZodError) {
       sendError(response, 502, 'INVALID_PROVIDER_RESPONSE', 'The AI response was invalid.', true);
       return;

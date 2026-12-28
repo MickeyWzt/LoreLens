@@ -1,264 +1,82 @@
-import { z } from 'zod';
-import type { AppLanguage } from '../../types';
-
-export interface MimoTtsConfig {
-  apiKey?: string;
-  baseUrl: string;
-  model: string;
-  timeoutMs: number;
-  voices: Partial<Record<AppLanguage, string>>;
-}
-
-export interface QwenTtsConfig {
-  apiKey?: string;
-  baseUrl: string;
-  model: string;
-  timeoutMs: number;
-  voice: string;
-}
+import { cloudVoices, locales } from '../../domain/voices';
+import type { AppLanguage } from '../../domain/model';
 
 export interface TtsConfig {
-  mimo: MimoTtsConfig;
-  qwen: QwenTtsConfig;
+  mimoKey?: string;
+  azure?: { key: string; region: string };
+  timeoutMs: number;
 }
-
 export interface SpeechAudio {
   audio: Buffer;
   contentType: 'audio/wav';
 }
-
 export interface TtsService {
-  synthesize(text: string, language: AppLanguage): Promise<SpeechAudio>;
+  synthesize(text: string, language: AppLanguage, voice?: string, signal?: AbortSignal): Promise<SpeechAudio>;
 }
 
-const mimoResponseSchema = z.object({
-  choices: z.array(z.object({
-    message: z.object({
-      audio: z.object({
-        data: z.string().trim().min(1).max(16 * 1024 * 1024),
-      }),
-    }),
-  })).min(1),
-});
+const failure = (status: number, code: string) => Object.assign(new Error(code), { status, code });
+const escapeXml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-const qwenResponseSchema = z.object({
-  output: z.object({
-    audio: z.object({
-      data: z.string().nullable().optional(),
-      url: z.string().nullable().optional(),
-    }),
-  }),
-});
-
-const STYLE_INSTRUCTIONS: Partial<Record<AppLanguage, string>> = {
-  zh: '像一位亲切、见多识广的旅行向导一样自然讲述。语气温暖从容，节奏适中，地名清晰，不要夸张表演。',
-  en: 'Speak like a warm, knowledgeable travel guide. Sound natural and composed, use a moderate pace, and pronounce place names clearly without theatrical exaggeration.',
-};
-
-const QWEN_LANGUAGE: Partial<Record<AppLanguage, string>> = {
-  zh: 'Chinese',
-  en: 'English',
-  ja: 'Japanese',
-  ko: 'Korean',
-  es: 'Spanish',
-  fr: 'French',
-  de: 'German',
-  it: 'Italian',
-  pt: 'Portuguese',
-  ru: 'Russian',
-};
-
-class MimoTtsError extends Error {
-  status: number;
-  code: string;
-
-  constructor(message: string, status: number, code: string) {
-    super(message);
-    this.name = 'MimoTtsError';
-    this.status = status;
-    this.code = code;
-  }
-}
-
-function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '');
-}
-
-export function createMimoTtsService(config: MimoTtsConfig): TtsService {
+export function createTtsService(config: TtsConfig, fetchImpl: typeof fetch = fetch): TtsService {
   return {
-    async synthesize(text, language) {
-      if (!config.apiKey) {
-        throw new MimoTtsError('MiMo TTS is not configured.', 503, 'TTS_NOT_CONFIGURED');
-      }
-      const voice = config.voices[language];
-      const style = STYLE_INSTRUCTIONS[language];
-      if (!voice || !style) {
-        throw new MimoTtsError(
-          'MiMo built-in voices currently support Chinese and English only.',
-          422,
-          'TTS_LANGUAGE_UNSUPPORTED',
-        );
-      }
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
-      let response: globalThis.Response;
+    async synthesize(text, language, voice, callerSignal) {
+      const voices = cloudVoices(language, { mimo: !!config.mimoKey, azure: !!config.azure });
+      const selected = voice && voice !== 'auto' ? voices.find(item => item.id === voice) : voices[0];
+      if (!selected) throw failure(422, 'TTS_LANGUAGE_UNSUPPORTED');
+      const timeout = AbortSignal.timeout(config.timeoutMs);
+      const init: RequestInit = {
+        method: 'POST', redirect: 'error',
+        signal: callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout,
+      };
       try {
-        response = await fetch(`${normalizeBaseUrl(config.baseUrl)}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            'api-key': config.apiKey,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: config.model,
-            messages: [
-              { role: 'user', content: style },
-              { role: 'assistant', content: text },
-            ],
-            audio: { format: 'wav', voice },
-            stream: false,
-          }),
-          signal: controller.signal,
-        });
-      } catch (error) {
-        if (controller.signal.aborted) {
-          const timeoutError = new MimoTtsError('MiMo TTS timed out.', 504, 'TTS_TIMEOUT');
-          timeoutError.name = 'TimeoutError';
-          throw timeoutError;
-        }
-        throw error;
-      } finally {
-        clearTimeout(timeout);
-      }
-
-      if (!response.ok) {
-        const status = response.status === 429 ? 429 : response.status >= 500 ? 502 : 502;
-        throw new MimoTtsError('MiMo TTS request failed.', status, 'TTS_UPSTREAM_ERROR');
-      }
-
-      const parsed = mimoResponseSchema.safeParse(await response.json());
-      if (!parsed.success) {
-        throw new MimoTtsError('MiMo returned an invalid audio response.', 502, 'INVALID_TTS_RESPONSE');
-      }
-      const encoded = parsed.data.choices[0].message.audio.data;
-      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
-        throw new MimoTtsError('MiMo returned invalid audio data.', 502, 'INVALID_TTS_RESPONSE');
-      }
-      const audio = Buffer.from(encoded, 'base64');
-      if (audio.length === 0 || audio.length > 12 * 1024 * 1024) {
-        throw new MimoTtsError('MiMo returned an invalid audio size.', 502, 'INVALID_TTS_RESPONSE');
-      }
-      return { audio, contentType: 'audio/wav' };
-    },
-  };
-}
-
-function trustedQwenAudioUrl(value: string): string | null {
-  try {
-    const url = new URL(value);
-    const trustedHost = (
-      url.hostname === 'aliyuncs.com'
-      || url.hostname.endsWith('.aliyuncs.com')
-    );
-    if (!trustedHost || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null;
-    // DashScope currently returns a signed HTTP OSS URL. Upgrade it before download.
-    url.protocol = 'https:';
-    return url.toString();
-  } catch {
-    return null;
-  }
-}
-
-export function createQwenTtsService(config: QwenTtsConfig): TtsService {
-  return {
-    async synthesize(text, language) {
-      if (!config.apiKey) {
-        throw new MimoTtsError('Qwen TTS is not configured.', 503, 'TTS_NOT_CONFIGURED');
-      }
-      const languageType = QWEN_LANGUAGE[language];
-      if (!languageType) {
-        throw new MimoTtsError(
-          'Qwen3-TTS-Flash does not officially support this language.',
-          422,
-          'TTS_LANGUAGE_UNSUPPORTED',
-        );
-      }
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), config.timeoutMs);
-      try {
-        const response = await fetch(
-          `${normalizeBaseUrl(config.baseUrl)}/services/aigc/multimodal-generation/generation`,
-          {
-            method: 'POST',
-            headers: {
-              authorization: `Bearer ${config.apiKey}`,
-              'content-type': 'application/json',
-            },
+        let response: Response;
+        if (selected.provider === 'mimo' && config.mimoKey) {
+          const style = language === 'zh'
+            ? '像与身边的朋友一起看这张照片，轻松、温暖地讲解，语速自然。细节之间留一点停顿，读清地名，避免播音腔和夸张的语气。'
+            : 'Talk as if you and a friend are looking at the photograph together. Warm conversational voice, small pauses between observations, no announcer tone.';
+          response = await fetchImpl('https://api.xiaomimimo.com/v1/chat/completions', {
+            ...init, headers: { 'api-key': config.mimoKey, 'content-type': 'application/json' },
             body: JSON.stringify({
-              model: config.model,
-              input: {
-                text,
-                voice: config.voice,
-                language_type: languageType,
-              },
+              model: 'mimo-v2.5-tts', stream: false,
+              messages: [{ role: 'user', content: style }, { role: 'assistant', content: text }],
+              audio: { format: 'wav', voice: selected.name },
             }),
-            signal: controller.signal,
-          },
-        );
-        if (!response.ok) {
-          const status = response.status === 429 ? 429 : response.status >= 500 ? 502 : 502;
-          throw new MimoTtsError('Qwen TTS request failed.', status, 'TTS_UPSTREAM_ERROR');
-        }
-        const parsed = qwenResponseSchema.safeParse(await response.json());
-        if (!parsed.success) {
-          throw new MimoTtsError('Qwen returned an invalid audio response.', 502, 'INVALID_TTS_RESPONSE');
-        }
-
-        const { data, url } = parsed.data.output.audio;
+          });
+        } else if (selected.provider === 'azure' && config.azure) {
+          const { region, key } = config.azure;
+          const locale = locales[language];
+          response = await fetchImpl(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+            ...init,
+            headers: {
+              'Ocp-Apim-Subscription-Key': key, 'Content-Type': 'application/ssml+xml',
+              'X-Microsoft-OutputFormat': 'riff-24khz-16bit-mono-pcm', 'User-Agent': 'LoreLens',
+            },
+            body: `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${locale}"><voice name="${locale}-${selected.name}Neural">${escapeXml(text)}</voice></speak>`,
+          });
+        } else throw failure(503, 'TTS_NOT_CONFIGURED');
+        if (!response.ok) throw failure(response.status === 429 ? 429 : 502, 'TTS_UPSTREAM_ERROR');
         let audio: Buffer;
-        if (data?.trim()) {
-          if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-            throw new MimoTtsError('Qwen returned invalid audio data.', 502, 'INVALID_TTS_RESPONSE');
+        if (selected.provider === 'mimo') {
+          const encoded = (await response.json())?.choices?.[0]?.message?.audio?.data;
+          if (typeof encoded !== 'string' || encoded.length > 16 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+            throw failure(502, 'INVALID_TTS_RESPONSE');
           }
-          audio = Buffer.from(data, 'base64');
-        } else if (url && trustedQwenAudioUrl(url)) {
-          const audioResponse = await fetch(trustedQwenAudioUrl(url)!, { signal: controller.signal });
-          if (!audioResponse.ok) {
-            throw new MimoTtsError('Qwen audio download failed.', 502, 'TTS_UPSTREAM_ERROR');
-          }
-          audio = Buffer.from(await audioResponse.arrayBuffer());
+          audio = Buffer.from(encoded, 'base64');
         } else {
-          throw new MimoTtsError('Qwen returned no trusted audio.', 502, 'INVALID_TTS_RESPONSE');
+          audio = Buffer.from(await response.arrayBuffer());
         }
-        if (audio.length === 0 || audio.length > 12 * 1024 * 1024) {
-          throw new MimoTtsError('Qwen returned an invalid audio size.', 502, 'INVALID_TTS_RESPONSE');
+        if (audio.length <= 44 || audio.length > 12 * 1024 * 1024 ||
+          audio.toString('ascii', 0, 4) !== 'RIFF' || audio.toString('ascii', 8, 12) !== 'WAVE') {
+          throw failure(502, 'INVALID_TTS_RESPONSE');
         }
         return { audio, contentType: 'audio/wav' };
       } catch (error) {
-        if (controller.signal.aborted) {
-          const timeoutError = new MimoTtsError('Qwen TTS timed out.', 504, 'TTS_TIMEOUT');
-          timeoutError.name = 'TimeoutError';
-          throw timeoutError;
-        }
+        if (callerSignal?.aborted) throw failure(499, 'CANCELLED');
+        if (timeout.aborted) throw failure(504, 'TTS_TIMEOUT');
+        if (error instanceof SyntaxError) throw failure(502, 'INVALID_TTS_RESPONSE');
+        if (error instanceof TypeError) throw failure(502, 'TTS_UPSTREAM_ERROR');
         throw error;
-      } finally {
-        clearTimeout(timeout);
       }
-    },
-  };
-}
-
-export function createTtsService(config: TtsConfig): TtsService {
-  const mimo = createMimoTtsService(config.mimo);
-  const qwen = createQwenTtsService(config.qwen);
-  return {
-    synthesize(text, language) {
-      if (language === 'zh' || language === 'en') {
-        return mimo.synthesize(text, language);
-      }
-      return qwen.synthesize(text, language);
     },
   };
 }

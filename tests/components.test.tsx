@@ -48,6 +48,26 @@ describe('accessible app states', () => {
     expect(readAloud).toHaveAttribute('aria-checked', 'true');
   });
 
+  test('previews the same plaque through the selected language with no paid analysis', async () => {
+    const user = userEvent.setup();
+    const chinese = JSON.parse(fs.readFileSync('public/locales/zh/translation.json', 'utf8'));
+    testI18n.addResourceBundle('zh', 'translation', chinese);
+    const scan = vi.spyOn(ai, 'decipherImage');
+    try {
+      renderLocalized(<SettingsView onBack={() => undefined} />);
+      expect(screen.getByRole('blockquote')).toHaveTextContent(english.hall.comparison);
+      const choice = screen.getByRole('button', { name: '简体中文' });
+      await user.click(choice);
+      expect(choice).toHaveAttribute('aria-pressed', 'true');
+      await act(async () => { await testI18n.changeLanguage(useSettingsStore.getState().language); });
+      expect(screen.getByRole('blockquote')).toHaveTextContent(chinese.hall.comparison);
+      expect(screen.getByRole('img', { name: chinese.hall.title })).toBeInTheDocument();
+      expect(scan).not.toHaveBeenCalled();
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
   test('read aloud preference keeps provider details out of the interface', () => {
     renderLocalized(<SettingsView onBack={() => undefined} />);
     const readAloud = screen.getByRole('switch', { name: /enable read aloud/i });
@@ -152,13 +172,14 @@ describe('accessible app states', () => {
     const user = userEvent.setup();
     renderLocalized(<SettingsView onBack={() => undefined} />);
 
-    const sunset = screen.getByRole('button', { name: 'Ocean sunset' });
+    const palette = within(screen.getByRole('group', { name: english.settings.accentColor }));
+    const sunset = palette.getByRole('button', { name: 'Ocean sunset' });
     expect(sunset).toHaveAttribute('aria-pressed', 'false');
     await user.click(sunset);
 
     expect(useSettingsStore.getState().accentColor).toBe('sunset');
     expect(sunset).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getAllByRole('button', { pressed: false })).toHaveLength(5);
+    expect(palette.getAllByRole('button', { pressed: false })).toHaveLength(5);
   });
 
   test('history actions stack below the title on mobile and use the compact Review label', async () => {
@@ -236,6 +257,56 @@ describe('accessible app states', () => {
       expect(screen.queryByText(/Stale report/)).not.toBeInTheDocument();
     } finally {
       fetchRecap.mockRestore();
+    }
+  });
+
+  test('inspect a sample with the keyboard without a model call or saved discovery', async () => {
+    const user = userEvent.setup();
+    const scan = vi.spyOn(ai, 'decipherImage');
+    useSettingsStore.setState({ cover: 'hall' });
+    try {
+      renderLocalized(<App />);
+      await user.click(await screen.findByRole('button', { name: /View example/ }));
+      await user.click(screen.getByRole('button', { name: english.hall.label0 }));
+      const glass = screen.getByRole('button', { name: english.field.clues });
+      expect(glass).toHaveFocus();
+      const before = glass.querySelector('img')!.style.transform;
+      await user.keyboard('{ArrowRight}');
+      expect(glass.querySelector('img')!.style.transform).not.toBe(before);
+      await user.keyboard('{Enter}');
+      expect(glass.querySelector('img')!.style.transform).toBe(before);
+      await user.click(screen.getByRole('button', { name: /Three rings/ }));
+      expect(screen.getByText(english.hall.detail1)).toBeVisible();
+      await user.keyboard('{Escape}');
+      expect(screen.getByRole('heading', { name: english.hall.title })).toHaveFocus();
+      await user.click(screen.getByRole('button', { name: english.common.back }));
+      expect(scan).not.toHaveBeenCalled();
+      expect(useHistoryStore.getState().records).toHaveLength(0);
+    } finally {
+      scan.mockRestore();
+      useSettingsStore.setState({ cover: undefined });
+    }
+  });
+
+  test('retry preserves depth, omits disabled location and cancels when leaving history', async () => {
+    const user = userEvent.setup();
+    useSettingsStore.setState({ locationEnabled: false });
+    useHistoryStore.setState({ records: [{
+      id: 'later', status: 'pending', schemaVersion: 2, image: 'data:image/webp;base64,YQ==',
+      language: 'zh', mode: 'deep', createdAt: 1, updatedAt: 2,
+      location: { source: 'exif', approximate: false, lat: 39, lng: 116, capturedAt: 1 },
+    }] });
+    const scan = vi.spyOn(ai, 'decipherImage').mockImplementation(() => new Promise(() => {}));
+    try {
+      const { unmount } = renderLocalized(<HistoryView onClose={() => undefined} onSelect={() => undefined} />);
+      await user.click(screen.getByRole('button', { name: english.common.retry }));
+      expect(scan).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined, 'zh', expect.any(AbortSignal), 'deep');
+      expect(screen.getByRole('button', { name: english.scan.deciphering })).toBeDisabled();
+      unmount();
+      expect(scan.mock.calls[0][3]?.aborted).toBe(true);
+    } finally {
+      useSettingsStore.setState({ locationEnabled: true });
+      scan.mockRestore();
     }
   });
 

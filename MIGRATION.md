@@ -1,112 +1,26 @@
-# LoreLens 7.13 → 7.14 迁移说明
+# 从 LoreLens 7.x 升级到 8.0
 
-7.14 是从 7.13 独立复制并重新初始化 Git 的升级分支。`软件/lorelens7.13` 不会被构建、修改或删除。
+## 保留原有数据
 
-## 升级前
+1. 在旧地址打开“设置 → 导出”，妥善保存备份。切换端口、域名、协议或浏览器会改变可访问的本地存储。
+2. 使用独立目录安装新版依赖。保留旧版本、旧配置与备份，便于回退。请勿覆盖已有的 `.env.local`。
+3. 同一来源下继续使用 `lorelens_settings_v2` 和 `lorelens_records_v2`。旧版 `context_lens_history` 数据仍有迁移逻辑。新地址可从“设置 → 导入”合并记录。相同 ID 按 `updatedAt` 选择较新的版本。导入记录不会替换当前设备的全部设置。
+4. 解读沿用 `schemaVersion: 2`。旧结果缺少 `clues`、`certainty` 和 `caveat` 时按原有文字展示。旧的待处理照片缺少 `mode` 时默认日常解读，不会自动上传。旧偏好中关闭了朗读的用户可在设置重新开启。
 
-1. 在 7.13 设置页导出历史，或备份浏览器站点数据。
-2. 备份旧部署的环境变量；不要复制包含真实密钥的 `.env.local` 到压缩包或 Git。
-3. 使用 Node.js 20.19+ 或 22.12+。
-4. 在 7.14 目录重新执行 `npm install`，不要复用 7.13 的 `node_modules`。
+## 服务端
 
-## 自动本地数据迁移
+- 依照 [配置示例](./.env.example) 新增 `OPENAI_API_KEY`。旧的图像、文字、备用模型和语音路由变量均已停用。无需复制旧模型密钥。
+- 原有 MiMo 密钥只用于语音。Render 测试站已开启 `MIMO_TTS_ENABLED`，本机按需开启。部署前应检查[当前价格](https://mimo.mi.com/platform/docs/zh-CN/price)。没有云端配置时可用设备音色。Azure 仅在配置适用的 F0 资源后开启。
+- 核对 `OPENAI_MONTHLY_BUDGET_USD` 和 `OPENAI_RESET_DAY_UTC`。账本仅适合单服务进程，需保留 `OPENAI_USAGE_DIR` 数据。详见 [README](./README.md)。
+- 重新执行 `npm ci`、`npm run typecheck`、`npm test`、`npm run build`、`npm start`。生产启动文件已从 `dist/server.cjs` 改为 `dist-server/server.cjs`。仅公开静态目录 `dist`，服务器保留另一个目录。
+- `GET /api/health` 只报告是否已配置，包含 `vision`、`text`、`tts`、`mimo` 和 `azure`。使用非私人示例验证实际模型权限和音色。旧客户端需刷新到新 PWA 后再使用新版回顾。
 
-应用首次加载时会自动执行以下兼容逻辑：
+## API 差异
 
-- 旧历史 `context_lens_history` → `lorelens_records_v2`。
-- 合法旧历史记录迁移为 `AnalysisRecordV2` 的 `complete` 状态。
-- 保留原有结果、时间、缩略图、坐标和地图链接。
-- 没有坐标的旧记录保持地点未知，不补写任何默认城市。
-- 旧设置 `context_lens_settings_zustand` → `lorelens_settings_v2`。
-- 旧 `highResAudio` → `readAloudEnabled`。中英文使用小米 `mimo-v2.5-tts`；日、韩、西、法、德、意、葡、俄语使用 `qwen3-tts-flash`；阿拉伯语、离线和云端失败时使用浏览器 `speechSynthesis`。
+- `POST /api/ai/decipher` 可指定 `mode` 为 `standard` 或 `deep`。客户端不能指定上游模型或地址。结果中的线索中心以所分析图片左上角为原点，横纵坐标均为百分比。
+- `POST /api/ai/recap` 接受 1 到 100 条带标题的文本摘要。返回标题、日记、标签和一个问题。界面改为显示实际回顾条数，兼容旧的可选分数和心情字段。
+- `POST /api/tts/speech` 接受 `language`、`text` 和可选的 `voice`，仅支持已启用的预设音色。设备语音在浏览器端调用。
 
-迁移完成后，新写入均使用 V2 key 和 schema。建议迁移成功后立即从设置页导出一份新的 V2 JSON 备份。
+## 回退
 
-## AnalysisRecordV2
-
-每条记录包含：
-
-- `schemaVersion: 2`
-- 稳定 `id`
-- `complete | pending | failed` 状态
-- 可选压缩分析图片和缩略图
-- 十一语言代码
-- 可选 `LocationSnapshot`
-- 标准解读结果或类型化错误
-- `createdAt` 和 `updatedAt`
-
-离线完成裁剪时会保存 `pending` 记录。应用不会在网络恢复时自动上传；必须由用户在历史页点击“重试”。
-
-## 备份导入合并
-
-7.14 导出格式为 `schemaVersion: 2`。导入流程会：
-
-1. 解析 JSON；
-2. 使用 Zod 校验整个备份与每条记录；
-3. 以记录 `id` 合并；
-4. 同一 ID 保留 `updatedAt` 更新的一份；
-5. 拒绝不完整、版本错误或字段非法的备份。
-
-导出文件可能包含压缩照片和位置，请勿公开分享。
-
-## 服务端 API 破坏性变更
-
-旧接口已移除：
-
-- `/api/gemini/decipher`
-- `/api/gemini/daily-recap`
-- `/api/gemini/tts`
-
-新接口：
-
-- `POST /api/ai/decipher`
-- `POST /api/ai/recap`
-- `POST /api/tts/speech`
-
-前端结果契约保持为 `title`、`essence`、`mirrorInsight`、`philosophy`、`quickAction` 和可选 `mapUri`。AI 返回值现在必须通过运行时 schema 校验。
-
-## Provider 与环境变量
-
-7.14 默认组合：
-
-- Qwen：图像解读
-- DeepSeek：旅行回顾文字生成
-- Gemini：可选备用
-- Xiaomi MiMo V2.5 TTS：中英文云端朗读
-- Qwen3-TTS-Flash：日语、韩语、西班牙语、法语、德语、意大利语、葡萄牙语和俄语云端朗读
-- 浏览器语音：阿拉伯语、其他小众语言、离线及云端故障兜底
-
-部署时从 [.env.example](./.env.example) 复制所需变量。API Key 只放在服务端；设置页不再提供密钥输入。
-
-备用只在超时、429 和可恢复 5xx 时最多尝试一次。400、401、403、内容错误或 schema 错误不会自动回退。
-
-## 定位行为变化
-
-定位链现在是：
-
-1. 高精度浏览器定位；
-2. 低精度浏览器定位；
-3. 上次有效位置；
-4. 已配置的 `IP_LOCATION_URL` 粗略定位；
-5. 明确的不可用状态。
-
-地图无数据时显示全球视图。地图保留 Leaflet、OpenStreetMap 和 CARTO 署名。
-
-定位辅助现在默认启用。相机照片在拍摄时绑定新的设备定位；本地上传的 JPEG 优先读取自身 EXIF GPS，缺失 EXIF 时不会使用当前设备位置冒充拍摄地。完整 `LocationSnapshot` 会进入视觉 Provider，反向地理编码也会保留附近 POI 名称，用于检查图片、坐标与仿制地标是否一致。
-
-## 部署步骤
-
-```powershell
-Copy-Item .env.example .env.local
-npm install
-npm run typecheck
-npm test
-npm run build
-npm start
-```
-
-如已有 7.13 Service Worker，浏览器会在 7.14 构建发布后更新应用壳。若调试环境仍显示旧资源，可在浏览器站点设置中清除该站点的 Service Worker 和缓存后重新加载；不要清除生产用户数据作为常规升级步骤。
-
-## 回滚
-
-7.13 与 7.14 是独立目录，可以将反向代理重新指向 7.13 服务来回滚代码。V2 数据不会写回 7.13 schema，因此回滚前应保留 7.14 JSON 导出；不要让两个版本同时写同一个浏览器站点存储。
+如需回退，切换到保留的旧目录和旧环境配置，使用对应版本的构建命令重建，刷新旧站点并核对记录。保留原始 JSON 备份，避免旧版本写回数据时丢失新字段。
